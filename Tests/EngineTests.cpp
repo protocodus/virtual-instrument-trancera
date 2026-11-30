@@ -3293,7 +3293,6 @@ void sysexCodec()
 
     // 8. Full Performance Common + Part Upper/Lower SysEx round-trip.
     Performance perfOut {};
-    perfOut.name = "Split Dual Test!";
     perfOut.keyMode = KeyMode::Split;
     perfOut.splitPoint = 64;
     perfOut.partDetune = -14;
@@ -3306,11 +3305,11 @@ void sysexCodec()
     perfOut.lower.partTranspose = -12;
     perfOut.lower.patchGain = 2;
     perfOut.lower.level = 88;
-    const auto perfSyx = encodePerformance (perfOut, Format::JP8080, 5);
+    const auto perfSyx = encodePerformance (perfOut, "Split Dual Test!", Format::JP8080, 5);
     const ParseResult perfParsed = parseStream (perfSyx.data(), perfSyx.size());
     check (perfParsed.performances.size() == 1
            && perfParsed.performances[0].slotIndex == 5
-           && perfParsed.performances[0].performance.name == "Split Dual Test!"
+           && perfParsed.performances[0].name == "Split Dual Test!"
            && perfParsed.performances[0].performance.keyMode == KeyMode::Split
            && perfParsed.performances[0].performance.splitPoint == 64
            && perfParsed.performances[0].performance.partDetune == -14

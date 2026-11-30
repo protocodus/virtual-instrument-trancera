@@ -3,7 +3,6 @@
 #pragma once
 
 #include <cstdint>
-#include <string>
 
 namespace trancera
 {
@@ -143,7 +142,6 @@ struct Performance
 {
     Patch upper;
     Patch lower;
-    std::string name { "Init Perf" };
     KeyMode keyMode { KeyMode::Single };
     int splitPoint { 60 };
     int partDetune { 0 }; // -50..50 cents applied to Lower

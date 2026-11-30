@@ -759,7 +759,7 @@ std::vector<std::uint8_t> encodeUserBank (const std::vector<std::pair<std::strin
     return out;
 }
 
-std::vector<std::uint8_t> encodePerformance (const Performance& perf, Format format,
+std::vector<std::uint8_t> encodePerformance (const Performance& perf, std::string_view name, Format format,
                                              int slotIndex, std::uint8_t deviceId, bool hardwareSplit)
 {
     const bool isUserPerf = slotIndex >= 0;
@@ -768,7 +768,7 @@ std::vector<std::uint8_t> encodePerformance (const Performance& perf, Format for
     const std::uint8_t a2 = static_cast<std::uint8_t> (isUserPerf ? perfIdx : 0x00);
 
     std::array<std::uint8_t, 0x1C> common {};
-    const std::string cleanName = sanitizePatchName (perf.name);
+    const std::string cleanName = sanitizePatchName (name);
     for (std::size_t i = 0; i < 16; ++i)
         common[i] = static_cast<std::uint8_t> (i < cleanName.size() ? static_cast<unsigned char> (cleanName[i]) : 0x20u);
     common[0x10] = static_cast<std::uint8_t> (clampByte (static_cast<int> (perf.keyMode), 0, 2));
@@ -803,10 +803,10 @@ std::vector<std::uint8_t> encodePerformance (const Performance& perf, Format for
     encodePartHdr (0x10, perf.upper);
     encodePartHdr (0x11, perf.lower);
 
-    const auto upPkt = encodePatch (perf.upper, perf.name, format,
+    const auto upPkt = encodePatch (perf.upper, name, format,
                                     isUserPerf ? SlotKind::PerfUpper : SlotKind::TempUpper,
                                     isUserPerf ? perfIdx : 0, deviceId, hardwareSplit);
-    const auto loPkt = encodePatch (perf.lower, perf.name, format,
+    const auto loPkt = encodePatch (perf.lower, name, format,
                                     isUserPerf ? SlotKind::PerfLower : SlotKind::TempLower,
                                     isUserPerf ? perfIdx : 0, deviceId, hardwareSplit);
     out.insert (out.end(), upPkt.begin(), upPkt.end());
@@ -1060,7 +1060,7 @@ ParseResult parseStream (const std::uint8_t* data, std::size_t size, bool strict
             std::string pName (ov.rawName.begin(), ov.rawName.end());
             while (! pName.empty() && pName.back() == ' ')
                 pName.pop_back();
-            prec.performance.name = pName.empty() ? "Init Perf" : pName;
+            prec.name = pName.empty() ? "Init Perf" : pName;
         }
         prec.performance.keyMode = static_cast<KeyMode> (clampByte (ov.keyMode, 0, 2));
         prec.performance.splitPoint = clampByte (ov.splitPoint, 0, 127);
@@ -1082,7 +1082,7 @@ ParseResult parseStream (const std::uint8_t* data, std::size_t size, bool strict
                 prec.detectedFormat = rec.detectedFormat;
                 prec.checksumErrors = prec.checksumErrors || rec.warnings.checksumErrors;
                 if (! ov.hasName)
-                    prec.performance.name = rec.name;
+                    prec.name = rec.name;
                 hasUp = true;
             }
             else if (rec.slotKind == loKind)

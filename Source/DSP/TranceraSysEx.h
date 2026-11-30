@@ -64,6 +64,7 @@ struct PatchRecord
 struct PerformanceRecord
 {
     Performance performance;
+    std::string name { "Init Perf" };
     int slotIndex { -1 }; // -1 = Temp Performance (01 00), 0..63 = Perf P11..P88 (03 xx)
     Format detectedFormat { Format::JP8000 };
     bool checksumErrors { false };
@@ -123,7 +124,7 @@ std::size_t writePatchBytes (const Patch& patch, std::string_view name, Format f
                                                         bool hardwareSplit = true);
 
 // Encodes one Performance (Common + Part Upper/Lower + Upper/Lower patches) as DT1 SysEx messages.
-[[nodiscard]] std::vector<std::uint8_t> encodePerformance (const Performance& perf,
+[[nodiscard]] std::vector<std::uint8_t> encodePerformance (const Performance& perf, std::string_view name,
                                                            Format format = Format::JP8080,
                                                            int slotIndex = -1,
                                                            std::uint8_t deviceId = kDefaultDeviceId,
