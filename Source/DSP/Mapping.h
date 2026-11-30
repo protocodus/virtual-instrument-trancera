@@ -175,7 +175,7 @@ inline constexpr std::array<std::uint16_t, 128> superDetuneTbl {
         96,     98,    100,    102,    104,    106,    108,    110,    112,    114,    116,    118,    120,    122,    124,    126,
        128,    132,    136,    140,    144,    148,    152,    156,    160,    164,    168,    172,    176,    180,    184,    188,
        192,    200,    208,    216,    224,    232,    240,    248,    256,    264,    272,    280,    288,    296,    304,    312,
-       320,    328,    336,    344,    352,    360,    368,    312,    384,    392,    400,    408,    416,    424,    432,    440,
+       320,    328,    336,    344,    352,    360,    368,    312,    384,    392,    400,    408,    416,    424,    432,    440, // [firmware] index 103=312 (0x138) is an authentic JP-8000 ROM bit-6 quirk
        448,    456,    464,    472,    480,    488,    496,    504,    512,    544,    576,    608,    672,    768,    896,   1280
 };
 inline constexpr std::array<std::int16_t, 128> pitchEnvDepth {
@@ -192,7 +192,7 @@ inline constexpr std::array<std::int16_t, 128> pitchLfoDepth {
      -2400,  -2370,  -2340,  -2280,  -2200,  -2161,  -2100,  -2042,  -1983,  -1924,  -1865,  -1800,  -1749,  -1700,  -1635,  -1579,
      -1500,  -1467,  -1400,  -1358,  -1300,  -1252,  -1200,  -1148,  -1100,  -1048,  -1000,   -950,   -900,   -857,   -800,   -767,
       -724,   -700,   -640,   -600,   -561,   -523,   -500,   -451,   -400,   -383,   -352,   -321,   -300,   -264,   -237,   -200,
-      -188,   -165,   -144,   -124,   -100,    -89,    -74,    -60,    -47,    -36,    -26,    -18,    -11,     -6,     -2,      1,
+      -188,   -165,   -144,   -124,   -100,    -89,    -74,    -60,    -47,    -36,    -26,    -18,    -11,     -6,     -2,     -1,
          0,      1,      2,      6,     11,     18,     26,     36,     47,     60,     74,     89,    100,    124,    144,    165,
        188,    200,    237,    264,    300,    321,    352,    383,    400,    451,    500,    523,    561,    600,    640,    700,
        724,    767,    800,    857,    900,    950,   1000,   1048,   1100,   1148,   1200,   1252,   1300,   1358,   1400,   1467,
@@ -391,6 +391,11 @@ inline double cutoffOctaves (int value) noexcept
     return std::clamp (value, 0, 127) / 12.0;
 }
 
+inline double cutoffOctavesContinuous (double value) noexcept
+{
+    return std::clamp (value, 0.0, 127.0) / 12.0;
+}
+
 inline double cutoffCoefficient (double octaves) noexcept
 {
     return std::clamp ((5.0 / 128.0) * std::exp2 (octaves - 64.0 / 12.0), 1.0 / 1024.0, 1.0);
@@ -564,6 +569,15 @@ inline std::uint32_t lfo1Step32 (int rate, bool sync, double bpm) noexcept
     return static_cast<std::uint32_t> (std::clamp (step, 1.0, 2147483647.0));
 }
 
+inline std::uint32_t lfo1Step32Continuous (double rate, bool sync, double bpm) noexcept
+{
+    const double r = std::clamp (rate, 0.0, 127.0);
+    if (sync)
+        return lfo1Step32 (static_cast<int> (std::lround (r)), true, bpm);
+    const double step15 = lookupUnsigned (lfo1RateTable, r / 127.0);
+    return static_cast<std::uint32_t> (std::clamp (step15 * 65536.0 + 0.5, 1.0, 2147483647.0));
+}
+
 inline double lfo2Hz (int value) noexcept
 {
     const auto idx = static_cast<std::size_t> (std::clamp (value, 0, 127));
@@ -580,6 +594,11 @@ inline double levelCurve (int value) noexcept
 {
     const auto idx = static_cast<std::size_t> (std::clamp (value, 0, 127));
     return static_cast<double> (levelCurveTable[idx]) / 32768.0;
+}
+
+inline double levelCurveContinuous (double value) noexcept
+{
+    return lookupUnsigned (levelCurveTable, std::clamp (value, 0.0, 127.0) / 127.0) / 32768.0;
 }
 
 inline double velocityCurveUnit (int velocity) noexcept
@@ -722,6 +741,16 @@ inline double balanceAmpComp (int value) noexcept
 {
     const auto idx = static_cast<std::size_t> (std::clamp (value + 64, 0, 127));
     return static_cast<double> (balanceAmpCompTable[idx]) / 8192.0;
+}
+
+inline double balanceRatioContinuous (double value) noexcept
+{
+    return lookupUnsigned (balanceRatioTbl, std::clamp (value + 64.0, 0.0, 127.0) / 127.0) / 32768.0;
+}
+
+inline double balanceAmpCompContinuous (double value) noexcept
+{
+    return lookupUnsigned (balanceAmpCompTable, std::clamp (value + 64.0, 0.0, 127.0) / 127.0) / 8192.0;
 }
 
 inline double balanceGain (int value, bool first) noexcept

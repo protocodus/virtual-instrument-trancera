@@ -48,6 +48,9 @@ public:
     }
 
     bool idle() const noexcept { return stage_ == Stage::Idle; }
+    bool isSustain() const noexcept { return stage_ == Stage::Sustain; }
+    bool isFastAttack() const noexcept { return attackRate_ > 4864; }
+    bool isFastRelease() const noexcept { return releaseRate_ > 4864; }
     double value() const noexcept { return static_cast<double> (value_) * (1.0 / static_cast<double> (kOne)); }
     std::int32_t valueQ14() const noexcept { return value_ >> 10; }
 

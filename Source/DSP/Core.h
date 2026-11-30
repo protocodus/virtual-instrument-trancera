@@ -279,6 +279,42 @@ inline constexpr Q23 mulQ23x2 (Q23 a, Q23 b) noexcept
     return static_cast<Q23> ((static_cast<std::int64_t> (a) * b) >> 22);
 }
 
+inline constexpr Q23 mulQ15 (Q23 a, std::int32_t q15) noexcept
+{
+    return static_cast<Q23> ((static_cast<std::int64_t> (a) * q15) >> 15);
+}
+
+inline constexpr Q23 mulQ15x2 (Q23 a, std::int32_t q15) noexcept
+{
+    return static_cast<Q23> ((static_cast<std::int64_t> (a) * q15) >> 14);
+}
+
+// Round-toward-zero Q15 multiply (prevents negative-shift limit cycles in feedback loops).
+inline constexpr Q23 mulQ15Rtz (Q23 a, std::int32_t q15) noexcept
+{
+    const std::int64_t p = static_cast<std::int64_t> (a) * q15;
+    return static_cast<Q23> (p >= 0 ? (p >> 15) : -((-p) >> 15));
+}
+
+// Zero-bias single-accumulator 1/2048 and 1/256 DC blockers (no double-shift asymmetry).
+inline constexpr Q23 stepDcBlock2048 (Q23 in, std::int64_t& dcAcc) noexcept
+{
+    const Q23 y = sat24 (in + static_cast<Q23> (dcAcc >> 11));
+    constexpr std::int64_t hi = static_cast<std::int64_t> (kQ23Max) * 2048;
+    constexpr std::int64_t lo = static_cast<std::int64_t> (kQ23Min) * 2048;
+    dcAcc = std::clamp<std::int64_t> (dcAcc - y, lo, hi);
+    return y;
+}
+
+inline constexpr Q23 stepDcBlock256 (Q23 in, std::int64_t& dcAcc) noexcept
+{
+    const Q23 y = sat24 (in + static_cast<Q23> (dcAcc >> 8));
+    constexpr std::int64_t hi = static_cast<std::int64_t> (kQ23Max) * 256;
+    constexpr std::int64_t lo = static_cast<std::int64_t> (kQ23Min) * 256;
+    dcAcc = std::clamp<std::int64_t> (dcAcc - y, lo, hi);
+    return y;
+}
+
 inline constexpr Q23 mul8 (Q23 a, std::int32_t k8, int shift) noexcept
 {
     return (a * k8) >> shift;
@@ -394,5 +430,17 @@ inline Int32x4 mulSplit15x2x4 (Int32x4 a, Int32x4 hi8, Int32x4 lo7) noexcept
     return Int32x4::make (mulSplit15x2 (a[0], hi8[0], lo7[0]), mulSplit15x2 (a[1], hi8[1], lo7[1]),
                           mulSplit15x2 (a[2], hi8[2], lo7[2]), mulSplit15x2 (a[3], hi8[3], lo7[3]));
 #endif
+}
+
+inline Int32x4 mulQ15x4 (Int32x4 a, Int32x4 q15) noexcept
+{
+    return Int32x4::make (mulQ15 (a[0], q15[0]), mulQ15 (a[1], q15[1]),
+                          mulQ15 (a[2], q15[2]), mulQ15 (a[3], q15[3]));
+}
+
+inline Int32x4 mulQ15x2x4 (Int32x4 a, Int32x4 q15) noexcept
+{
+    return Int32x4::make (mulQ15x2 (a[0], q15[0]), mulQ15x2 (a[1], q15[1]),
+                          mulQ15x2 (a[2], q15[2]), mulQ15x2 (a[3], q15[3]));
 }
 } // namespace trancera

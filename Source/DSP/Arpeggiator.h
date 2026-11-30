@@ -27,11 +27,11 @@ public:
         count_ = 0;
         playingNote_ = -1;
         stepIndex_ = 0;
-        stepRemain_ = 0;
-        gateRemain_ = 0;
+        stepRemainD_ = 0.0;
+        gateRemainD_ = 0.0;
         order_ = 0;
         rng_ = seed ? seed : 1u;
-        stepTicks_ = computeStepTicks();
+        stepTicksD_ = computeExactStepTicks();
     }
 
     void clear() noexcept
@@ -39,18 +39,18 @@ public:
         count_ = 0;
         playingNote_ = -1;
         stepIndex_ = 0;
-        stepRemain_ = 0;
-        gateRemain_ = 0;
+        stepRemainD_ = 0.0;
+        gateRemainD_ = 0.0;
     }
 
     void setTempo (double bpm) noexcept
     {
         bpm_ = std::clamp (bpm, 20.0, 300.0);
-        stepTicks_ = computeStepTicks();
-        if (active() && stepRemain_ > stepTicks_)
-            stepRemain_ = stepTicks_;
-        if (playingNote_ >= 0 && gateRemain_ > stepTicks_ - 1)
-            gateRemain_ = std::max (1, stepTicks_ - 1);
+        stepTicksD_ = computeExactStepTicks();
+        if (active() && stepRemainD_ > stepTicksD_)
+            stepRemainD_ = stepTicksD_;
+        if (playingNote_ >= 0 && gateRemainD_ > stepTicksD_)
+            gateRemainD_ = params_.gate >= 100 ? stepTicksD_ : std::max (1.0, stepTicksD_ - 1.0);
     }
 
     void configure (const ArpParams& params, bool sustainDown) noexcept
@@ -59,13 +59,13 @@ public:
         params_.range = std::clamp (params_.range, 0, 3);
         params_.rate = std::clamp (params_.rate, 0, 7);
         params_.gate = std::clamp (params_.gate, 10, 100);
-        stepTicks_ = computeStepTicks();
+        stepTicksD_ = computeExactStepTicks();
         if (! params_.hold && ! sustainDown)
             removeUnheld();
-        if (active() && stepRemain_ > stepTicks_)
-            stepRemain_ = stepTicks_;
-        if (playingNote_ >= 0 && gateRemain_ > stepTicks_ - 1)
-            gateRemain_ = std::max (1, stepTicks_ - 1);
+        if (active() && stepRemainD_ > stepTicksD_)
+            stepRemainD_ = stepTicksD_;
+        if (playingNote_ >= 0 && gateRemainD_ > stepTicksD_)
+            gateRemainD_ = params_.gate >= 100 ? stepTicksD_ : std::max (1.0, stepTicksD_ - 1.0);
     }
 
     void noteOn (int note, int velocity, bool sustainDown) noexcept
@@ -76,15 +76,15 @@ public:
         {
             count_ = 0;
             stepIndex_ = 0;
-            stepRemain_ = 0;
+            stepRemainD_ = 0.0;
         }
         const bool wasEmpty = count_ == 0;
         insertOrUpdate (note, velocity);
         if (wasEmpty)
         {
             stepIndex_ = 0;
-            stepRemain_ = 0;
-            gateRemain_ = 0;
+            stepRemainD_ = 0.0;
+            gateRemainD_ = 0.0;
         }
     }
 
@@ -122,9 +122,24 @@ public:
         if (wasEmpty)
         {
             stepIndex_ = 0;
-            stepRemain_ = 0;
-            gateRemain_ = 0;
+            stepRemainD_ = 0.0;
+            gateRemainD_ = 0.0;
         }
+    }
+
+    // Release latched Hold notes without dropping physically held or sustained keys (e.g., on DAW transport stop).
+    [[nodiscard]] int releaseHold() noexcept
+    {
+        removeUnheld();
+        if (count_ == 0 && playingNote_ >= 0)
+        {
+            const int note = playingNote_;
+            playingNote_ = -1;
+            gateRemainD_ = 0.0;
+            stepRemainD_ = 0.0;
+            return note;
+        }
+        return -1;
     }
 
     [[nodiscard]] int count() const noexcept { return count_; }
@@ -138,10 +153,12 @@ public:
             return std::numeric_limits<int>::max();
         if (count_ == 0 && playingNote_ >= 0)
             return 0;
-        int next = stepRemain_;
+        double next = stepRemainD_;
         if (playingNote_ >= 0)
-            next = std::min (next, gateRemain_);
-        return std::max (0, next);
+            next = std::min (next, gateRemainD_);
+        if (next <= 0.0)
+            return 0;
+        return std::max (1, static_cast<int> (std::floor (next)));
     }
 
     Event advance (int ticks) noexcept
@@ -149,19 +166,29 @@ public:
         Event ev;
         if (! active())
             return ev;
-        stepRemain_ = std::max (0, stepRemain_ - ticks);
-        if (playingNote_ >= 0)
+        if (count_ == 0)
         {
-            gateRemain_ = std::max (0, gateRemain_ - ticks);
-            if (gateRemain_ == 0)
+            if (playingNote_ >= 0)
             {
                 ev.offNote = playingNote_;
                 playingNote_ = -1;
             }
-        }
-        if (count_ == 0)
+            gateRemainD_ = 0.0;
+            stepRemainD_ = 0.0;
             return ev;
-        if (stepRemain_ == 0)
+        }
+        stepRemainD_ -= static_cast<double> (ticks);
+        if (playingNote_ >= 0)
+        {
+            gateRemainD_ -= static_cast<double> (ticks);
+            if (gateRemainD_ <= 0.0)
+            {
+                ev.offNote = playingNote_;
+                playingNote_ = -1;
+                gateRemainD_ = 0.0;
+            }
+        }
+        if (stepRemainD_ <= 0.0)
         {
             std::array<std::pair<int, int>, 128> seq {};
             const int seqLen = buildSequence (seq);
@@ -174,8 +201,9 @@ public:
                 ev.onNote = playingNote_;
                 ev.onVel = seq[static_cast<std::size_t> (idx)].second;
                 ++stepIndex_;
-                stepRemain_ = stepTicks_;
-                gateRemain_ = computeGateTicks();
+                const double carry = std::max (-stepTicksD_ * 0.5, stepRemainD_);
+                stepRemainD_ = std::max (1.0, stepTicksD_ + carry);
+                gateRemainD_ = computeExactGateTicks();
             }
         }
         return ev;
@@ -195,16 +223,18 @@ private:
         1.0, 0.75, 2.0 / 3.0, 0.5, 1.0 / 3.0, 0.25, 1.0 / 6.0, 0.125
     };
 
-    [[nodiscard]] int computeStepTicks() const noexcept
+    [[nodiscard]] double computeExactStepTicks() const noexcept
     {
         const auto idx = static_cast<std::size_t> (std::clamp (params_.rate, 0, 7));
-        return std::max (64, static_cast<int> (kEngineRate * (60.0 / bpm_) * kBeats[idx] + 0.5));
+        return std::max (64.0, kEngineRate * (60.0 / bpm_) * kBeats[idx]);
     }
 
-    [[nodiscard]] int computeGateTicks() const noexcept
+    [[nodiscard]] double computeExactGateTicks() const noexcept
     {
         const int gatePct = std::clamp (params_.gate, 10, 100);
-        return std::clamp ((stepTicks_ * gatePct + 50) / 100, 1, std::max (1, stepTicks_ - 1));
+        if (gatePct >= 100)
+            return stepRemainD_;
+        return std::clamp (stepTicksD_ * (static_cast<double> (gatePct) / 100.0), 1.0, std::max (1.0, stepRemainD_ - 1.0));
     }
 
     [[nodiscard]] bool hasPhysicalHeld() const noexcept
@@ -312,11 +342,11 @@ private:
     int count_ { 0 };
     ArpParams params_ {};
     double bpm_ { 120.0 };
-    int stepTicks_ { 11025 };
+    double stepTicksD_ { 11025.0 };
     int playingNote_ { -1 };
     int stepIndex_ { 0 };
-    int stepRemain_ { 0 };
-    int gateRemain_ { 0 };
+    double stepRemainD_ { 0.0 };
+    double gateRemainD_ { 0.0 };
     std::uint64_t order_ { 0 };
     std::uint32_t rng_ { 1u };
 };

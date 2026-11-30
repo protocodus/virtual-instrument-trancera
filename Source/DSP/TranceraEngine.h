@@ -16,26 +16,47 @@ namespace trancera
 enum class Part : std::uint8_t { Upper, Lower };
 enum class KeyMode : std::uint8_t { Single, Dual };
 
+struct ContinuousMod
+{
+    double cutoff { 0.0 };    // normalized additive offset [-1..1] -> [-127..127]
+    double resonance { 0.0 }; // normalized additive offset [-1..1] -> [-127..127]
+    double osc1Ctrl1 { 0.0 }; // normalized additive offset [-1..1]
+    double osc1Ctrl2 { 0.0 }; // normalized additive offset [-1..1]
+    double xmod { 0.0 };      // normalized additive offset [-1..1]
+    double balance { 0.0 };   // normalized additive offset [-1..1] -> [-127..127]
+    double lfo1Rate { 0.0 };  // normalized additive offset [-1..1] -> [-127..127]
+    double level { 1.0 };     // multiplicative scale [0..1] when levelActive is true
+    bool levelActive { false };
+};
+
 class Engine
 {
 public:
     static constexpr int maxVoices = 8; // OM p.129
 
     // Allocates. Everything below is safe on the audio thread.
-    void prepare (double hostRate, std::uint32_t seed = 8000);
+    void prepare (double hostRate, std::uint32_t seed = 8000, bool dualCapable = true);
     void reset() noexcept;
 
     void setPatch (Part part, const Patch& patch) noexcept;
     void setMode (KeyMode mode) noexcept;
-    void setPartDetune (int cents) noexcept { partDetune_ = std::clamp (cents, -50, 50); }
+    void setPartDetune (int cents) noexcept;
     void setOutputNode (OutputNode node) noexcept { output_.prepare (node); }
     // Enables or bypasses the DAC and analogue output stage (on by default).
-    void setDacEnabled (bool on) noexcept { output_.setDacEnabled (on); }
+    void setDacEnabled (bool on) noexcept
+    {
+        if (everTriggered_ && on != output_.dacEnabled())
+            silentTicks_ = 0;
+        output_.setDacEnabled (on);
+    }
     [[nodiscard]] bool dacEnabled() const noexcept { return output_.dacEnabled(); }
     void setAnalogColor (bool on) noexcept { setDacEnabled (on); }
+    void setMonoOutput (bool mono) noexcept;
     void setVolume (double gain) noexcept { volume_ = std::clamp (gain, 0.0, 2.0); }
     // A host's master tuning, in cents, on every note (held ones too).
     void setTune (double cents) noexcept;
+    void setTransport (bool playing, double beatPos) noexcept;
+    void setContinuousMod (const ContinuousMod& mod) noexcept;
 
     void noteOn (int note, int velocity) noexcept;
     void noteOff (int note) noexcept;
@@ -48,12 +69,14 @@ public:
 
     void render (float* left, float* right, int frames) noexcept;
     [[nodiscard]] int activeVoices() const noexcept;
-    [[nodiscard]] double lfo1Output() const noexcept { return parts_[0].lfo1; }
-    [[nodiscard]] double lfo2Output() const noexcept { return parts_[0].lfo2; }
+    [[nodiscard]] double lfo1Output() const noexcept;
+    [[nodiscard]] double lfo2Output() const noexcept;
     [[nodiscard]] double filterEnvOutput() const noexcept;
     [[nodiscard]] double ampEnvOutput() const noexcept;
 
 private:
+    enum class ModeFadeState : std::uint8_t { Idle, FadeOut, FadeIn };
+
     struct Voice
     {
         OscillatorPair oscillators;
@@ -67,7 +90,8 @@ private:
         int portaRemain { 0 };
         int fadePhase { 16384 };
         int qSnapTicks { 0 };
-        Q23 ampBaseQ23 { 0 }, ampTargetQ23 { 0 }, ampSmoothedQ23 { 0 };
+        int envUntilTick { kEnvelopeInterval + 1 };
+        Q23 ampBaseQ22 { 0 }, ampTargetQ23 { 0 }, ampSmoothedQ23 { 0 };
         Coeff15 ampAlpha {}, ampSplit {};
         bool ampMoving { false };
         Patch patch; // the part's patch at this voice's velocity (withVelocity)
@@ -104,18 +128,22 @@ private:
     static constexpr int kIdleTicksThreshold = 131072 + 8192 + 4096;
 
     [[nodiscard]] Span span (int part) const noexcept;
+    [[nodiscard]] int partOfVoice (const Voice* v) const noexcept;
     [[nodiscard]] const Voice* latestActiveVoice (int part) const noexcept;
     [[nodiscard]] int partCount() const noexcept { return mode_ == KeyMode::Dual ? 2 : 1; }
+    void applyUnisonVoiceParams (int part) noexcept;
     void startPart (int part, int note, int velocity) noexcept;
     void startMono (int part, int note, int velocity, bool retrigger) noexcept;
     void voiceNoteOn (int note, int velocity) noexcept;
     void voiceNoteOff (int note, bool obeySustain) noexcept;
     void trigger (Voice& voice, int part, int note, int velocity, bool retrigger, bool mayGlide) noexcept;
-    void release (Voice& voice) noexcept;
-    static void evaluateLfo1 (PartState& state, bool wrapped, bool halfToggle) noexcept;
+    void release (Voice& voice, int part) noexcept;
+    static void evaluateLfo1 (PartState& state, bool wrapped, bool halfToggle, std::uint32_t phase32) noexcept;
+    void updatePartPan (PartState& s) noexcept;
     void control() noexcept;
-    void controlVoice (Voice& voice, int part, bool advanceTick) noexcept;
-    void refreshVoices() noexcept;
+    void controlVoice (Voice& voice, int part, bool advanceTick, bool cvFast = false) noexcept;
+    void refreshVoices (bool cvFast = false) noexcept;
+    void stepContinuousMod (int ticks) noexcept;
     void renderChunk (Stereo* out, int n) noexcept;
     void renderTicks (Stereo* out, int count) noexcept;
     void advanceIdleTicks (int ticks) noexcept;
@@ -127,11 +155,16 @@ private:
     Resampler resampler_;
     Arpeggiator arp_;
     Random random_;
-    KeyMode mode_ { KeyMode::Single };
+    KeyMode mode_ { KeyMode::Single }, pendingMode_ { KeyMode::Single };
+    ModeFadeState modeFadeState_ { ModeFadeState::Idle };
+    int modeFade_ { 128 };
     std::uint32_t seed_ { 8000 };
     std::uint64_t order_ { 0 };
     double hostRate_ { 44100.0 };
-    double bend_ { 0.0 }, mod_ { 0.0 }, aftertouch_ { 0.0 }, volume_ { 1.0 }, tune_ { 0.0 }, tempo_ { 120.0 };
+    double bend_ { 0.0 }, mod_ { 0.0 }, aftertouch_ { 0.0 }, volume_ { 1.0 }, volCur_ { 1.0 }, volAlpha_ { 0.01 }, tune_ { 0.0 }, tempo_ { 120.0 };
+    ContinuousMod contModTarget_ {}, contModCur_ {};
+    bool contModActive_ { false }, contModMoving_ { false };
+    bool transportPlaying_ { false }, wasIdle_ { false }, monoOutput_ { false };
     int partDetune_ { 0 }, untilControl_ { kEnvelopeInterval }, silentTicks_ { 0 };
     bool sustain_ { false }, everTriggered_ { false };
 };

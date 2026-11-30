@@ -39,6 +39,23 @@ double unisonStackPan (int i, int count) noexcept
     return sign * mag;
 }
 
+double unisonStackDetune (int i, int count) noexcept
+{
+    if (count <= 1)
+        return 0.0;
+    if (count == 8)
+    {
+        static constexpr double kMono8[8] { -1.0, -0.62, -0.34, -0.11, 0.12, 0.36, 0.64, 1.0 };
+        return kMono8[static_cast<std::size_t> (i)];
+    }
+    if (count == 4)
+    {
+        static constexpr double kMono4[4] { -1.0, -0.34, 0.36, 1.0 };
+        return kMono4[static_cast<std::size_t> (i)];
+    }
+    return 2.0 * static_cast<double> (i) / static_cast<double> (count - 1) - 1.0;
+}
+
 double effectiveModWheel (const Patch& p, double modWheel, double aftertouch) noexcept
 {
     return std::min (1.0, modWheel + aftertouch * unit (p.aftertouchLfo2));
@@ -67,11 +84,21 @@ void mixVoiceAmp (Q23& ampSmoothedQ23, Q23 ampTargetQ23, const Coeff15& ampAlpha
     const std::int32_t alHi = ampAlpha.hi, alLo = ampAlpha.lo;
     Coeff15 sp = ampSplit;
     bool mob = true;
+    auto stepAmp = [ampTargetQ23, alHi, alLo] (Q23 c) noexcept -> Q23
+    {
+        const Q23 diff = ampTargetQ23 - c;
+        if (diff == 0)
+            return c;
+        Q23 step = mulSplit15 (diff, alHi, alLo);
+        if (step == 0)
+            step = diff > 0 ? 1 : -1;
+        return sat24 (c + step);
+    };
     for (int j = 0; j < activeLen; ++j)
     {
         if (mob)
         {
-            const Q23 nextAmp = sat24 (cur + mulSplit15 (ampTargetQ23 - cur, alHi, alLo));
+            const Q23 nextAmp = stepAmp (cur);
             if (nextAmp == cur)
                 mob = false;
             else
@@ -84,7 +111,7 @@ void mixVoiceAmp (Q23& ampSmoothedQ23, Q23 ampTargetQ23, const Coeff15& ampAlpha
     }
     if (activeLen < chunkLen)
     {
-        cur = sat24 (cur + mulSplit15 (ampTargetQ23 - cur, alHi, alLo));
+        cur = stepAmp (cur);
         sp = splitCoeff15 (cur);
         active = held = sustained = false;
     }
@@ -116,16 +143,18 @@ EnvLfoFlags envLfoFlags (const Patch& p, bool lfoEdge, double modWheel) noexcept
 }
 } // namespace
 
-void Engine::prepare (double hostRate, std::uint32_t seed)
+void Engine::prepare (double hostRate, std::uint32_t seed, bool dualCapable)
 {
     seed_ = seed;
     hostRate_ = hostRate;
     resampler_.prepare (hostRate);
+    volAlpha_ = 1.0 - std::exp (-1.0 / (0.005 * std::max (hostRate, 8000.0)));
     output_.prepare (OutputNode::Rack);
     for (Voice& v : voices_)
         v.oscillators.prepare();
-    for (PartState& part : parts_)
-        part.delay.prepare();
+    parts_[0].delay.prepare();
+    if (dualCapable)
+        parts_[1].delay.prepare();
     setPatch (Part::Upper, parts_[0].patch);
     setPatch (Part::Lower, parts_[1].patch);
     reset();
@@ -141,11 +170,12 @@ void Engine::reset() noexcept
         v.portaRemain = 0;
         v.fadePhase = 16384;
         v.qSnapTicks = 0;
+        v.envUntilTick = kEnvelopeInterval + 1;
         v.ampEnv.reset();
         v.filterEnv.reset();
         v.pitchEnv.reset();
         v.filter.reset();
-        v.ampBaseQ23 = v.ampTargetQ23 = v.ampSmoothedQ23 = 0;
+        v.ampBaseQ22 = v.ampTargetQ23 = v.ampSmoothedQ23 = 0;
         v.ampAlpha = splitCoeff15 (mapping::envSmootherAlphaQ23 (11));
         v.ampSplit = {};
         v.ampMoving = false;
@@ -172,12 +202,22 @@ void Engine::reset() noexcept
         s.toneR.reset();
         s.delay.reset();
         s.chorus.reset();
+        s.chorus.setMonoOutput (monoOutput_);
     }
     output_.reset();
     resampler_.reset();
     arp_.reset (seed_ ^ 0xA2B1u);
     arp_.setTempo (tempo_);
     bend_ = mod_ = aftertouch_ = 0.0;
+    volCur_ = volume_;
+    contModTarget_ = {};
+    contModCur_ = {};
+    contModActive_ = false;
+    contModMoving_ = false;
+    pendingMode_ = mode_;
+    modeFadeState_ = ModeFadeState::Idle;
+    modeFade_ = 128;
+    wasIdle_ = false;
     sustain_ = false;
     everTriggered_ = false;
     order_ = 0;
@@ -194,20 +234,122 @@ Engine::Span Engine::span (int part) const noexcept
 
 void Engine::setMode (KeyMode mode) noexcept
 {
-    if (mode == mode_)
+    if (mode == KeyMode::Dual)
+        parts_[1].delay.ensurePrepared();
+    if (mode == mode_ && modeFadeState_ == ModeFadeState::Idle)
         return;
-    mode_ = mode;
-    if (everTriggered_)
-        silentTicks_ = 0;
-    for (Voice& v : voices_)
+    pendingMode_ = mode;
+    if (! everTriggered_ || (activeVoices() == 0 && ! arp_.active()))
     {
-        v.active = v.held = v.sustained = false;
-        v.ampEnv.reset();
-        v.filterEnv.reset();
-        v.pitchEnv.reset();
+        mode_ = mode;
+        modeFadeState_ = ModeFadeState::Idle;
+        modeFade_ = 128;
+        if (everTriggered_)
+            silentTicks_ = 0;
+        for (Voice& v : voices_)
+        {
+            v.active = v.held = v.sustained = false;
+            v.ampEnv.reset();
+            v.filterEnv.reset();
+            v.pitchEnv.reset();
+        }
+        for (PartState& s : parts_)
+            s.keyCount = 0;
+        return;
     }
+    silentTicks_ = 0;
+    modeFadeState_ = ModeFadeState::FadeOut;
+}
+
+void Engine::setPartDetune (int cents) noexcept
+{
+    const int c = std::clamp (cents, -50, 50);
+    if (c == partDetune_)
+        return;
+    partDetune_ = c;
+    if (mode_ == KeyMode::Dual)
+        refreshVoices();
+}
+
+void Engine::setMonoOutput (bool mono) noexcept
+{
+    monoOutput_ = mono;
     for (PartState& s : parts_)
-        s.keyCount = 0;
+        s.chorus.setMonoOutput (mono);
+}
+
+void Engine::setTransport (bool playing, double beatPos) noexcept
+{
+    const bool wasPlaying = transportPlaying_;
+    transportPlaying_ = playing;
+    if (wasPlaying && ! playing && parts_[0].patch.arp.on && parts_[0].patch.arp.hold)
+    {
+        const int offNote = arp_.releaseHold();
+        if (offNote >= 0)
+            voiceNoteOff (offNote, false);
+    }
+    if (playing && ! wasPlaying)
+    {
+        for (int part = 0; part < partCount(); ++part)
+        {
+            PartState& s = parts_[static_cast<std::size_t> (part)];
+            if (s.patch.lfo1.sync && ! s.patch.lfo1.retrig)
+            {
+                const int r = std::clamp (s.patch.lfo1.rate, 0, 127);
+                const int divIdx = (r * static_cast<int> (mapping::lfo1SyncBeats.size())) / 128;
+                const double lfoBeats = mapping::lfo1SyncBeats[static_cast<std::size_t> (divIdx)];
+                double cyclePos = std::fmod (std::max (0.0, beatPos), lfoBeats) / lfoBeats;
+                if (cyclePos < 0.0)
+                    cyclePos += 1.0;
+                s.lfo1Phase32 = static_cast<std::uint32_t> (cyclePos * 4294967296.0);
+                evaluateLfo1 (s, false, false, s.lfo1Phase32);
+                updatePartPan (s);
+            }
+        }
+    }
+}
+
+void Engine::setContinuousMod (const ContinuousMod& mod) noexcept
+{
+    contModTarget_.cutoff = std::clamp (mod.cutoff, -1.0, 1.0);
+    contModTarget_.resonance = std::clamp (mod.resonance, -1.0, 1.0);
+    contModTarget_.osc1Ctrl1 = std::clamp (mod.osc1Ctrl1, -1.0, 1.0);
+    contModTarget_.osc1Ctrl2 = std::clamp (mod.osc1Ctrl2, -1.0, 1.0);
+    contModTarget_.xmod = std::clamp (mod.xmod, -1.0, 1.0);
+    contModTarget_.balance = std::clamp (mod.balance, -1.0, 1.0);
+    contModTarget_.lfo1Rate = std::clamp (mod.lfo1Rate, -1.0, 1.0);
+    contModTarget_.level = std::clamp (mod.level, 0.0, 1.0);
+    contModTarget_.levelActive = mod.levelActive;
+
+    const bool anyTarget = contModTarget_.cutoff != 0.0 || contModTarget_.resonance != 0.0
+                           || contModTarget_.osc1Ctrl1 != 0.0 || contModTarget_.osc1Ctrl2 != 0.0
+                           || contModTarget_.xmod != 0.0 || contModTarget_.balance != 0.0
+                           || contModTarget_.lfo1Rate != 0.0 || contModTarget_.levelActive;
+    contModMoving_ = contModCur_.cutoff != contModTarget_.cutoff
+                     || contModCur_.resonance != contModTarget_.resonance
+                     || contModCur_.osc1Ctrl1 != contModTarget_.osc1Ctrl1
+                     || contModCur_.osc1Ctrl2 != contModTarget_.osc1Ctrl2
+                     || contModCur_.xmod != contModTarget_.xmod
+                     || contModCur_.balance != contModTarget_.balance
+                     || contModCur_.lfo1Rate != contModTarget_.lfo1Rate
+                     || contModCur_.level != contModTarget_.level
+                     || contModCur_.levelActive != contModTarget_.levelActive;
+    if (! everTriggered_ || (activeVoices() == 0 && ! contModActive_))
+    {
+        contModCur_ = contModTarget_;
+        contModMoving_ = false;
+        contModActive_ = anyTarget;
+        for (int part = 0; part < partCount(); ++part)
+        {
+            PartState& s = parts_[static_cast<std::size_t> (part)];
+            s.lfo1Step32 = contModActive_
+                ? mapping::lfo1Step32Continuous (s.patch.lfo1.rate + contModCur_.lfo1Rate * 127.0, s.patch.lfo1.sync, tempo_)
+                : mapping::lfo1Step32 (s.patch.lfo1.rate, s.patch.lfo1.sync, tempo_);
+        }
+        return;
+    }
+    if (contModMoving_ || anyTarget)
+        contModActive_ = true;
 }
 
 Patch withVelocity (const Patch& patch, double velocity) noexcept
@@ -228,7 +370,12 @@ Patch withVelocity (const Patch& patch, double velocity) noexcept
         if (depth == 0)
             return;
         const int raw = value + ((depth * scale) >> 7);
-        value = value < 0 ? std::clamp (raw, -64, 0) : std::clamp (raw, 0, 63);
+        if (value < 0)
+            value = std::clamp (raw, -64, 0);
+        else if (value > 0)
+            value = std::clamp (raw, 0, 63);
+        else
+            value = std::clamp (raw, -64, 63);
     };
     add (p.lfo1.rate, m.lfo1Rate, 0, 127);
     add (p.lfo1.fade, m.lfo1Fade, 0, 127);
@@ -276,6 +423,55 @@ Patch withVelocity (const Patch& patch, double velocity) noexcept
     return p;
 }
 
+void Engine::updatePartPan (PartState& s) noexcept
+{
+    if (s.patch.pan == PanMode::Off)
+    {
+        s.panTargetLQ23 = s.panTargetRQ23 = PartState::kPanCenterQ23;
+    }
+    else if (s.patch.pan == PanMode::Manual)
+    {
+        const int idx = std::clamp (s.effAmpLfo + 64, 0, 127);
+        s.panTargetLQ23 = static_cast<Q23> (mapping::panLeftTable[static_cast<std::size_t> (idx)]) << 8;
+        s.panTargetRQ23 = static_cast<Q23> (mapping::panRightTable[static_cast<std::size_t> (idx)]) << 8;
+    }
+    else
+    {
+        const Stereo gains = mapping::panGains (mapping::ampLfoDepth (s.effAmpLfo) * s.lfo1);
+        s.panTargetLQ23 = toQ23 (gains.l);
+        s.panTargetRQ23 = toQ23 (gains.r);
+    }
+}
+
+void Engine::applyUnisonVoiceParams (int part) noexcept
+{
+    const PartState& s = parts_[static_cast<std::size_t> (part)];
+    const Span range = span (part);
+    for (int i = range.first; i < range.first + range.count; ++i)
+    {
+        Voice& v = voices_[static_cast<std::size_t> (i)];
+        const int localIdx = i - range.first;
+        if (monoUnison (s.patch))
+        {
+            v.detune = range.count > 1
+                ? s.patch.unisonDetune * unisonStackDetune (localIdx, range.count) / 100.0
+                : 0.0;
+            v.unisonPan = unisonStackPan (localIdx, range.count);
+        }
+        else if (polyUnison (s.patch))
+        {
+            const double sign = (localIdx & 1) == 0 ? -1.0 : 1.0;
+            v.detune = sign * 0.5 * s.patch.unisonDetune / 100.0;
+            v.unisonPan = sign;
+        }
+        else
+        {
+            v.detune = 0.0;
+            v.unisonPan = 0.0;
+        }
+    }
+}
+
 void Engine::setPatch (Part which, const Patch& patch) noexcept
 {
     if (everTriggered_)
@@ -286,31 +482,20 @@ void Engine::setPatch (Part which, const Patch& patch) noexcept
     const bool becameMono = monophonic (patch)
                             && (! monophonic (s.patch) || monoUnison (patch) != monoUnison (s.patch));
     s.patch = patch;
-    s.lfo1Step32 = mapping::lfo1Step32 (patch.lfo1.rate, patch.lfo1.sync, tempo_);
-    s.lfo2Step = mapping::lfo2RateTable[static_cast<std::size_t> (std::clamp (patch.lfo2.rate, 0, 127))];
-    s.effAmpLfo = patch.ampLfo;
-    const EffectParams& fx = patch.effects;
+    const Voice* activeV = patch.velocityMatrix.on ? latestActiveVoice (part) : nullptr;
+    const Patch fxPatch = activeV != nullptr ? withVelocity (patch, activeV->velocity) : patch;
+    s.lfo1Step32 = contModActive_
+        ? mapping::lfo1Step32Continuous (fxPatch.lfo1.rate + contModCur_.lfo1Rate * 127.0, fxPatch.lfo1.sync, tempo_)
+        : mapping::lfo1Step32 (fxPatch.lfo1.rate, fxPatch.lfo1.sync, tempo_);
+    s.lfo2Step = mapping::lfo2RateTable[static_cast<std::size_t> (std::clamp (fxPatch.lfo2.rate, 0, 127))];
+    s.effAmpLfo = fxPatch.ampLfo;
+    const EffectParams& fx = fxPatch.effects;
     s.tone.configure (fx.bass, fx.treble);
     s.toneR.configure (fx.bass, fx.treble);
     s.delay.configure (fx.delayType, fx.delayTime, fx.feedback, fx.delay, fx.delaySync, tempo_);
     s.chorus.configure (fx.chorusType, fx.chorus);
     s.spreadTargetQ23 = unisonEnabled (patch) ? toQ23 (std::clamp (patch.unisonSpread, 0, 100) / 100.0) : 0;
-    if (patch.pan == PanMode::Off)
-    {
-        s.panTargetLQ23 = s.panTargetRQ23 = PartState::kPanCenterQ23;
-    }
-    else if (patch.pan == PanMode::Manual)
-    {
-        const int idx = std::clamp (patch.ampLfo + 64, 0, 127);
-        s.panTargetLQ23 = static_cast<Q23> (mapping::panLeftTable[static_cast<std::size_t> (idx)]) << 8;
-        s.panTargetRQ23 = static_cast<Q23> (mapping::panRightTable[static_cast<std::size_t> (idx)]) << 8;
-    }
-    else
-    {
-        const Stereo gains = mapping::panGains (mapping::ampLfoDepth (s.effAmpLfo) * s.lfo1);
-        s.panTargetLQ23 = toQ23 (gains.l);
-        s.panTargetRQ23 = toQ23 (gains.r);
-    }
+    updatePartPan (s);
     if (! s.hasPlayed)
     {
         s.tone.snap();
@@ -328,6 +513,7 @@ void Engine::setPatch (Part which, const Patch& patch) noexcept
         }
     }
 
+    applyUnisonVoiceParams (part);
     const Span range = span (part);
     for (int i = range.first; i < range.first + range.count; ++i)
     {
@@ -339,26 +525,10 @@ void Engine::setPatch (Part which, const Patch& patch) noexcept
                                mapping::filterSustain (vp.filter.env.sustain), vp.filter.env.release);
         v.pitchEnv.configure (vp.pitchAttack, vp.pitchDecay, 0.0, vp.pitchDecay);
         const int localIdx = i - range.first;
-        if (monoUnison (patch))
-        {
-            v.detune = range.count > 1 ? patch.unisonDetune * (2.0 * localIdx / (range.count - 1) - 1.0) / 100.0 : 0.0;
-            v.unisonPan = unisonStackPan (localIdx, range.count);
-        }
-        else if (polyUnison (patch))
-        {
-            const double sign = (localIdx & 1) == 0 ? -1.0 : 1.0;
-            v.detune = sign * patch.unisonDetune / 100.0;
-            v.unisonPan = sign;
-        }
-        else
-        {
-            v.detune = 0.0;
-            v.unisonPan = 0.0;
-        }
         if (becameMono && localIdx >= (monoUnison (patch) ? range.count : 1))
-            release (v);
+            release (v, part);
         if (v.active)
-            controlVoice (v, part, false);
+            controlVoice (v, part, false, contModActive_);
     }
 
     if (part == 0)
@@ -398,12 +568,18 @@ void Engine::setPatch (Part which, const Patch& patch) noexcept
     }
 }
 
-void Engine::release (Voice& v) noexcept
+void Engine::release (Voice& v, int part) noexcept
 {
     v.held = v.sustained = false;
     v.ampEnv.release();
     v.filterEnv.release();
     v.pitchEnv.release();
+    if (v.active)
+    {
+        controlVoice (v, part, false, contModActive_);
+        if (v.ampEnv.isFastRelease() || v.filterEnv.isFastRelease())
+            v.envUntilTick = std::min (v.envUntilTick, 1);
+    }
 }
 
 void Engine::trigger (Voice& v, int part, int note, int velocity, bool retrigger, bool mayGlide) noexcept
@@ -469,11 +645,11 @@ void Engine::trigger (Voice& v, int part, int note, int velocity, bool retrigger
     v.velocity = velocity / 127.0;
     const auto fadeIdx = static_cast<std::size_t> (std::clamp (p.lfo1.fade, 0, 127));
     v.fadePhase = std::min (16384, static_cast<int> (mapping::fadeRateTable[fadeIdx]));
-    v.qSnapTicks = 2;
+    v.qSnapTicks = fresh ? 1 : 0;
     if (fresh)
     {
         v.filter.reset();
-        v.ampBaseQ23 = v.ampTargetQ23 = v.ampSmoothedQ23 = 0;
+        v.ampBaseQ22 = v.ampTargetQ23 = v.ampSmoothedQ23 = 0;
         v.ampAlpha = splitCoeff15 (mapping::envSmootherAlphaQ23 (11));
         v.ampSplit = {};
         v.ampMoving = false;
@@ -489,11 +665,12 @@ void Engine::trigger (Voice& v, int part, int note, int velocity, bool retrigger
     v.filterEnv.trigger (flags.filtActive, flags.filtEdge, flags.filtUseEnvSpeed);
     v.pitchEnv.configure (p.pitchAttack, p.pitchDecay, 0.0, p.pitchDecay);
     v.pitchEnv.trigger();
+    v.envUntilTick = 442;
 
     if (fresh || ! monophonic (p))
-        v.oscillators.trigger (random_, p.osc1.wave, fresh);
+        v.oscillators.trigger (random_, p.osc1.wave, fresh, ! (p.portamento && mayGlide));
     v.active = true;
-    controlVoice (v, part, false);
+    controlVoice (v, part, false, contModActive_);
 }
 
 void Engine::startMono (int part, int note, int velocity, bool retrigger) noexcept
@@ -501,18 +678,17 @@ void Engine::startMono (int part, int note, int velocity, bool retrigger) noexce
     const PartState& s = parts_[static_cast<std::size_t> (part)];
     const Span range = span (part);
     const int count = monoUnison (s.patch) ? range.count : 1;
+    applyUnisonVoiceParams (part);
     for (int i = 0; i < range.count; ++i)
     {
         Voice& v = voices_[static_cast<std::size_t> (range.first + i)];
         if (i < count)
         {
-            v.detune = count > 1 ? s.patch.unisonDetune * (2.0 * i / (count - 1) - 1.0) / 100.0 : 0.0;
-            v.unisonPan = count > 1 ? unisonStackPan (i, count) : 0.0;
             const bool mayGlide = s.hasPlayed && (! s.patch.legato || ! retrigger);
             trigger (v, part, note, velocity, retrigger, mayGlide);
         }
         else if (v.held || v.sustained)
-            release (v);
+            release (v, part);
     }
 }
 
@@ -525,13 +701,8 @@ void Engine::startPart (int part, int note, int velocity) noexcept
         s.lfo1Phase32 = 0u;
         if (s.patch.lfo1.wave == LfoWave::SampleHold)
             s.lfoHeld = s.lfoRandom.bipolarValue();
-        evaluateLfo1 (s, false, false);
-        if (s.patch.pan == PanMode::Auto)
-        {
-            const Stereo gains = mapping::panGains (mapping::ampLfoDepth (s.effAmpLfo) * s.lfo1);
-            s.panTargetLQ23 = toQ23 (gains.l);
-            s.panTargetRQ23 = toQ23 (gains.r);
-        }
+        evaluateLfo1 (s, false, false, s.lfo1Phase32);
+        updatePartPan (s);
     }
     int kept = 0;
     for (int i = 0; i < s.keyCount; ++i)
@@ -554,7 +725,7 @@ void Engine::startPart (int part, int note, int velocity) noexcept
         {
             const Voice& vA = voices_[static_cast<std::size_t> (range.first + 2 * pIdx)];
             const Voice& vB = voices_[static_cast<std::size_t> (range.first + 2 * pIdx + 1)];
-            const int kind = ((vA.active && vA.note == note) || (vB.active && vB.note == note)) ? 0
+            const int kind = ((vA.active && vA.note == note) && (vB.active && vB.note == note)) ? 0
                            : (! vA.active && ! vB.active) ? 1
                            : (! vA.held && ! vB.held) ? 2 : 3;
             const std::uint64_t pairOrder = std::min (vA.order, vB.order);
@@ -569,9 +740,9 @@ void Engine::startPart (int part, int note, int velocity) noexcept
         {
             Voice& vA = voices_[static_cast<std::size_t> (range.first + 2 * bestPair)];
             Voice& vB = voices_[static_cast<std::size_t> (range.first + 2 * bestPair + 1)];
-            vA.detune = -s.patch.unisonDetune / 100.0;
+            vA.detune = -0.5 * s.patch.unisonDetune / 100.0;
             vA.unisonPan = -1.0;
-            vB.detune = s.patch.unisonDetune / 100.0;
+            vB.detune = 0.5 * s.patch.unisonDetune / 100.0;
             vB.unisonPan = 1.0;
             trigger (vA, part, note, velocity, true, s.hasPlayed);
             trigger (vB, part, note, velocity, true, s.hasPlayed);
@@ -639,7 +810,7 @@ void Engine::voiceNoteOff (int note, bool obeySustain) noexcept
                 v.sustained = true;
             }
             else
-                release (v);
+                release (v, part);
         }
     }
 }
@@ -681,8 +852,12 @@ void Engine::noteOff (int note) noexcept
 void Engine::allNotesOff() noexcept
 {
     arp_.clear();
-    for (Voice& v : voices_)
-        release (v);
+    for (int part = 0; part < partCount(); ++part)
+    {
+        const Span range = span (part);
+        for (int i = range.first; i < range.first + range.count; ++i)
+            release (voices_[static_cast<std::size_t> (i)], part);
+    }
     for (PartState& s : parts_)
         s.keyCount = 0;
 }
@@ -701,9 +876,13 @@ void Engine::sustain (bool down) noexcept
         return;
     }
     if (! down)
-        for (Voice& v : voices_)
-            if (v.sustained)
-                release (v);
+        for (int part = 0; part < partCount(); ++part)
+        {
+            const Span range = span (part);
+            for (int i = range.first; i < range.first + range.count; ++i)
+                if (Voice& v = voices_[static_cast<std::size_t> (i)]; v.sustained)
+                    release (v, part);
+        }
 }
 
 void Engine::setTempo (double bpm) noexcept
@@ -717,7 +896,11 @@ void Engine::setTempo (double bpm) noexcept
         if (fx.delaySync > 0)
             s.delay.configure (fx.delayType, fx.delayTime, fx.feedback, fx.delay, fx.delaySync, tempo_);
         if (s.patch.lfo1.sync)
-            s.lfo1Step32 = mapping::lfo1Step32 (s.patch.lfo1.rate, true, tempo_);
+        {
+            s.lfo1Step32 = contModActive_
+                ? mapping::lfo1Step32Continuous (s.patch.lfo1.rate + contModCur_.lfo1Rate * 127.0, true, tempo_)
+                : mapping::lfo1Step32 (s.patch.lfo1.rate, true, tempo_);
+        }
     }
 }
 
@@ -757,14 +940,14 @@ void Engine::aftertouch (double value) noexcept
     refreshVoices();
 }
 
-void Engine::refreshVoices() noexcept
+void Engine::refreshVoices (bool cvFast) noexcept
 {
     for (int part = 0; part < partCount(); ++part)
     {
         const Span range = span (part);
         for (int i = range.first; i < range.first + range.count; ++i)
             if (Voice& v = voices_[static_cast<std::size_t> (i)]; v.active)
-                controlVoice (v, part, false);
+                controlVoice (v, part, false, cvFast);
     }
 }
 
@@ -789,6 +972,52 @@ const Engine::Voice* Engine::latestActiveVoice (int part) const noexcept
     return best;
 }
 
+double Engine::lfo1Output() const noexcept
+{
+    const PartState& s = parts_[0];
+    if (s.patch.lfo1.wave == LfoWave::SampleHold)
+        return std::clamp (s.lfo1, -1.0, 1.0);
+    const double frac = static_cast<double> (std::max (0, kEnvelopeInterval + 1 - untilControl_))
+                        / static_cast<double> (kEnvelopeInterval);
+    const std::uint32_t interpPhase = s.lfo1Phase32 + static_cast<std::uint32_t> (static_cast<double> (s.lfo1Step32) * frac);
+    const std::uint16_t phase16 = static_cast<std::uint16_t> (interpPhase >> 16);
+    double val = 0.0;
+    switch (s.patch.lfo1.wave)
+    {
+        case LfoWave::Triangle:
+        {
+            const std::uint16_t shifted = static_cast<std::uint16_t> (phase16 + 0x4000u);
+            const std::int32_t tri = shifted < 32768u ? (static_cast<std::int32_t> (shifted) * 2 - 32768)
+                                                      : (98304 - static_cast<std::int32_t> (shifted) * 2);
+            val = static_cast<double> (tri) * (1.0 / 32768.0);
+            break;
+        }
+        case LfoWave::Saw:
+            val = 1.0 - static_cast<double> (phase16) * (1.0 / 32768.0);
+            break;
+        case LfoWave::Square:
+            val = (phase16 & 0x8000u) == 0u ? 1.0 : -1.0;
+            break;
+        case LfoWave::SampleHold:
+            val = s.lfoHeld;
+            break;
+    }
+    return std::clamp (val, -1.0, 1.0);
+}
+
+double Engine::lfo2Output() const noexcept
+{
+    const PartState& s = parts_[0];
+    const double frac = static_cast<double> (std::max (0, kEnvelopeInterval + 1 - untilControl_))
+                        / static_cast<double> (kEnvelopeInterval);
+    const std::uint16_t interpPhase = static_cast<std::uint16_t> (
+        s.lfo2Phase + static_cast<std::uint16_t> (static_cast<double> (s.lfo2Step) * frac));
+    const std::uint16_t shifted = static_cast<std::uint16_t> (interpPhase + 0x4000u);
+    const std::int32_t tri2 = shifted < 32768u ? (static_cast<std::int32_t> (shifted) * 2 - 32768)
+                                               : (98304 - static_cast<std::int32_t> (shifted) * 2);
+    return std::clamp (static_cast<double> (tri2) * (1.0 / 32768.0), -1.0, 1.0);
+}
+
 double Engine::filterEnvOutput() const noexcept
 {
     const Voice* v = latestActiveVoice (0);
@@ -801,7 +1030,7 @@ double Engine::ampEnvOutput() const noexcept
     return v != nullptr ? std::clamp (v->ampEnv.value(), 0.0, 1.0) : 0.0;
 }
 
-void Engine::controlVoice (Voice& v, int part, bool advanceTick) noexcept
+void Engine::controlVoice (Voice& v, int part, bool advanceTick, bool cvFast) noexcept
 {
     const PartState& s = parts_[static_cast<std::size_t> (part)];
     const Patch& p = v.patch;
@@ -819,7 +1048,7 @@ void Engine::controlVoice (Voice& v, int part, bool advanceTick) noexcept
             const auto fadeIdx = static_cast<std::size_t> (std::clamp (p.lfo1.fade, 0, 127));
             v.fadePhase = std::min (16384, v.fadePhase + static_cast<int> (mapping::fadeRateTable[fadeIdx]));
         }
-        const EnvLfoFlags flags = envLfoFlags (p, s.lfoEdge, effectiveModWheel (p, mod_, aftertouch_));
+        const EnvLfoFlags flags = envLfoFlags (p, s.lfoEdge, effMod);
         v.ampEnv.tick100Hz (flags.ampActive, flags.ampEdge, true);
         v.filterEnv.tick100Hz (flags.filtActive, flags.filtEdge, flags.filtUseEnvSpeed);
         v.pitchEnv.tick100Hz();
@@ -847,8 +1076,9 @@ void Engine::controlVoice (Voice& v, int part, bool advanceTick) noexcept
     c.wave2 = p.osc2.wave;
     c.hz1 = 440.0 * std::exp2 ((pitch1 - 69.0) / 12.0);
     c.hz2 = 440.0 * std::exp2 ((pitch2 - 69.0) / 12.0);
-    c.ctrl1 = unit (p.osc1.ctrl1);
-    c.ctrl2 = unit (p.osc1.ctrl2);
+    c.pitchSmoothShift = (v.portaRemain > 0 || (p.pitchLfo != 0 && p.pitchEnvDepth == 0 && bend_ == 0.0)) ? 8 : 6;
+    c.ctrl1 = contModActive_ ? std::clamp (unit (p.osc1.ctrl1) + contModCur_.osc1Ctrl1, 0.0, 1.0) : unit (p.osc1.ctrl1);
+    c.ctrl2 = contModActive_ ? std::clamp (unit (p.osc1.ctrl2) + contModCur_.osc1Ctrl2, 0.0, 1.0) : unit (p.osc1.ctrl2);
     switch (p.osc1.wave)
     {
         case Wave1::Square:
@@ -863,10 +1093,11 @@ void Engine::controlVoice (Voice& v, int part, bool advanceTick) noexcept
             break;
     }
     c.width2 = std::clamp (unit (p.osc2.pulseWidth) + unit (p.osc2.pwmDepth) * lfo, 0.0, 1.0);
-    c.xmod = unit (p.xmod);
+    c.xmod = contModActive_ ? std::clamp (unit (p.xmod) + contModCur_.xmod, 0.0, 1.0) : unit (p.xmod);
     if (toXmod)
         c.xmod = std::clamp (c.xmod + mapping::xmodModDepth (p.pitchLfo) * lfo + mapping::xmodModDepth (p.pitchEnvDepth) * pitchEnv, 0.0, 1.0);
-    c.gain2 = mapping::balanceRatio (p.balance);
+    c.gain2 = contModActive_ ? mapping::balanceRatioContinuous (p.balance + contModCur_.balance * 127.0)
+                             : mapping::balanceRatio (p.balance);
     c.gain1 = 1.0 - c.gain2;
     c.sync = p.osc2.sync;
     c.ring = p.ring;
@@ -877,7 +1108,9 @@ void Engine::controlVoice (Voice& v, int part, bool advanceTick) noexcept
                                : v.velocity;
     const double velocityDepth = bipolar (p.velocityFilter) * (velUnit - 0.5) * 5.0;
     const double atCutoffOctaves = aftertouch_ * bipolar (p.aftertouchCutoff) * 4.0;
-    const double octaves = mapping::cutoffOctaves (p.filter.cutoff)
+    const double cutoffOct = contModActive_ ? mapping::cutoffOctavesContinuous (p.filter.cutoff + contModCur_.cutoff * 127.0)
+                                            : mapping::cutoffOctaves (p.filter.cutoff);
+    const double octaves = cutoffOct
                            + mapping::keyFollow (p.filter.keyFollow)
                                * (v.pitch + 12.0 * std::clamp (p.oscShift, -2, 2) - 60.0) / 12.0
                            + mapping::filterEnvSemitones (p.filter.envDepth) / 12.0 * v.filterEnv.value()
@@ -886,31 +1119,38 @@ void Engine::controlVoice (Voice& v, int part, bool advanceTick) noexcept
                            + velocityDepth
                            + atCutoffOctaves;
     const double fCoeff = mapping::cutoffCoefficient (octaves);
-    const double res = unit (p.filter.resonance);
-    const Q23 qAlphaQ23 = v.qSnapTicks > 0 ? (7 * (kQ23One >> 3)) : (1 << 14);
+    const double res = contModActive_ ? std::clamp (unit (p.filter.resonance) + contModCur_.resonance, 0.0, 1.0)
+                                      : unit (p.filter.resonance);
+    const Q23 qAlphaQ23 = v.qSnapTicks > 0 ? (7 * (kQ23One >> 3)) : (cvFast ? (1 << 16) : (1 << 14));
+    const Q23 filtAlpha = cvFast ? std::max (v.filterEnv.smootherAlphaQ23(), Q23 { 1 << 16 }) : v.filterEnv.smootherAlphaQ23();
     v.filter.configureQ23 (toQ23 (fCoeff), toQ23 (mapping::resonanceQHalf (res, fCoeff)),
                            p.filter.steep ? kQ23Max : toQ23 (mapping::resonance12AmpComp (res)),
-                           p.filter.type, p.filter.steep,
-                           v.filterEnv.smootherAlphaQ23(), qAlphaQ23);
+                           p.filter.type, p.filter.steep, filtAlpha, qAlphaQ23);
 
-    double ampBase = 0.5 * mapping::balanceAmpComp (p.balance) * mapping::levelCurve (p.level)
-                     * (1.0 - unit (p.velocityAmp) * (1.0 - velUnit));
+    const double balComp = contModActive_ ? mapping::balanceAmpCompContinuous (p.balance + contModCur_.balance * 127.0)
+                                          : mapping::balanceAmpComp (p.balance);
+    const double lvlGain = mapping::levelCurve (p.level)
+                         * (contModActive_ && contModCur_.levelActive ? contModCur_.level : 1.0);
+    double ampBase = 0.5 * balComp * lvlGain * (1.0 - unit (p.velocityAmp) * (1.0 - velUnit));
     if (p.pan == PanMode::Off)
         ampBase *= std::max (0.0, 1.0 + mapping::ampLfoDepth (p.ampLfo) * lfo);
     ampBase *= std::max (0.0, 1.0 + effMod * mapping::ampLfoDepth (p.lfo2.amp) * s.lfo2);
     if (monoUnison (p))
-        ampBase *= 1.25 / fastSqrt (static_cast<double> (span (part).count));
+        ampBase *= 1.0 / fastSqrt (static_cast<double> (span (part).count));
     else if (polyUnison (p))
         ampBase *= 1.0 / fastSqrt (2.0);
-    v.ampBaseQ23 = toQ23 (ampBase);
-    v.ampTargetQ23 = static_cast<Q23> ((static_cast<std::int64_t> (v.ampBaseQ23) * v.ampEnv.valueQ14()) >> 14);
-    v.ampAlpha = splitCoeff15 (v.ampEnv.smootherAlphaQ23());
+    v.ampBaseQ22 = toQ23 (ampBase * 0.5);
+    const Q23 target23 = static_cast<Q23> ((static_cast<std::int64_t> (v.ampBaseQ22) * v.ampEnv.valueQ14()) >> 13);
+    v.ampTargetQ23 = std::min (kQ23Max, target23);
+    const Q23 ampAlphaQ = (cvFast && v.ampEnv.isSustain()) ? std::max (v.ampEnv.smootherAlphaQ23(), Q23 { 1 << 16 })
+                                                           : v.ampEnv.smootherAlphaQ23();
+    v.ampAlpha = splitCoeff15 (ampAlphaQ);
     v.ampMoving = v.ampSmoothedQ23 != v.ampTargetQ23;
 }
 
-void Engine::evaluateLfo1 (PartState& s, bool wrapped, bool halfToggle) noexcept
+void Engine::evaluateLfo1 (PartState& s, bool wrapped, bool halfToggle, std::uint32_t phase32) noexcept
 {
-    const std::uint16_t phase16 = static_cast<std::uint16_t> (s.lfo1Phase32 >> 16);
+    const std::uint16_t phase16 = static_cast<std::uint16_t> (phase32 >> 16);
     switch (s.patch.lfo1.wave)
     {
         case LfoWave::Triangle:
@@ -949,35 +1189,61 @@ void Engine::control() noexcept
         if (halfToggle)
             s.lfoHeld = s.lfoRandom.bipolarValue();
 
-        evaluateLfo1 (s, wrapped, halfToggle);
+        evaluateLfo1 (s, wrapped, halfToggle, s.lfo1Phase32);
         s.lfo2Phase = static_cast<std::uint16_t> (s.lfo2Phase + s.lfo2Step);
         const std::uint16_t lfo2Shifted = static_cast<std::uint16_t> (s.lfo2Phase + 0x4000u);
         const std::int32_t tri2 = lfo2Shifted < 32768u ? (static_cast<std::int32_t> (lfo2Shifted) * 2 - 32768)
                                                          : (98304 - static_cast<std::int32_t> (lfo2Shifted) * 2);
         s.lfo2 = static_cast<double> (tri2) * (1.0 / 32768.0);
-
-        if (s.patch.pan == PanMode::Off)
-        {
-            s.panTargetLQ23 = s.panTargetRQ23 = PartState::kPanCenterQ23;
-        }
-        else if (s.patch.pan == PanMode::Manual)
-        {
-            const int idx = std::clamp (s.effAmpLfo + 64, 0, 127);
-            s.panTargetLQ23 = static_cast<Q23> (mapping::panLeftTable[static_cast<std::size_t> (idx)]) << 8;
-            s.panTargetRQ23 = static_cast<Q23> (mapping::panRightTable[static_cast<std::size_t> (idx)]) << 8;
-        }
-        else
-        {
-            const Stereo gains = mapping::panGains (mapping::ampLfoDepth (s.effAmpLfo) * s.lfo1);
-            s.panTargetLQ23 = toQ23 (gains.l);
-            s.panTargetRQ23 = toQ23 (gains.r);
-        }
+        updatePartPan (s);
 
         const Span range = span (part);
         for (int i = range.first; i < range.first + range.count; ++i)
             if (Voice& v = voices_[static_cast<std::size_t> (i)]; v.active)
-                controlVoice (v, part, true);
+                controlVoice (v, part, false, contModActive_);
     }
+}
+
+void Engine::stepContinuousMod (int ticks) noexcept
+{
+    if (! contModMoving_ || ticks <= 0)
+        return;
+    const double alpha = 1.0 - std::exp (-static_cast<double> (ticks) / 265.0);
+    bool stillMoving = false;
+    auto stepField = [alpha, &stillMoving] (double& cur, double target) noexcept
+    {
+        const double diff = target - cur;
+        if (std::abs (diff) < 1.0e-5)
+        {
+            cur = target;
+            return;
+        }
+        cur += diff * alpha;
+        stillMoving = true;
+    };
+    stepField (contModCur_.cutoff, contModTarget_.cutoff);
+    stepField (contModCur_.resonance, contModTarget_.resonance);
+    stepField (contModCur_.osc1Ctrl1, contModTarget_.osc1Ctrl1);
+    stepField (contModCur_.osc1Ctrl2, contModTarget_.osc1Ctrl2);
+    stepField (contModCur_.xmod, contModTarget_.xmod);
+    stepField (contModCur_.balance, contModTarget_.balance);
+    stepField (contModCur_.lfo1Rate, contModTarget_.lfo1Rate);
+    stepField (contModCur_.level, contModTarget_.level);
+    contModCur_.levelActive = contModTarget_.levelActive;
+    contModMoving_ = stillMoving;
+    const bool anyCur = contModCur_.cutoff != 0.0 || contModCur_.resonance != 0.0
+                        || contModCur_.osc1Ctrl1 != 0.0 || contModCur_.osc1Ctrl2 != 0.0
+                        || contModCur_.xmod != 0.0 || contModCur_.balance != 0.0
+                        || contModCur_.lfo1Rate != 0.0 || contModCur_.levelActive;
+    contModActive_ = anyCur || stillMoving;
+    for (int part = 0; part < partCount(); ++part)
+    {
+        PartState& s = parts_[static_cast<std::size_t> (part)];
+        s.lfo1Step32 = contModActive_
+            ? mapping::lfo1Step32Continuous (s.patch.lfo1.rate + contModCur_.lfo1Rate * 127.0, s.patch.lfo1.sync, tempo_)
+            : mapping::lfo1Step32 (s.patch.lfo1.rate, s.patch.lfo1.sync, tempo_);
+    }
+    refreshVoices (true);
 }
 
 void Engine::renderChunk (Stereo* out, int n) noexcept
@@ -1028,8 +1294,15 @@ void Engine::renderChunk (Stereo* out, int n) noexcept
             }
             if (v.ampSmoothedQ23 <= 8)
             {
-                const Q23 nextAmp = sat24 (v.ampSmoothedQ23
-                                           + mulSplit15 (v.ampTargetQ23 - v.ampSmoothedQ23, v.ampAlpha.hi, v.ampAlpha.lo));
+                const Q23 diff = v.ampTargetQ23 - v.ampSmoothedQ23;
+                Q23 nextAmp = v.ampSmoothedQ23;
+                if (diff != 0)
+                {
+                    Q23 step = mulSplit15 (diff, v.ampAlpha.hi, v.ampAlpha.lo);
+                    if (step == 0)
+                        step = diff > 0 ? 1 : -1;
+                    nextAmp = sat24 (v.ampSmoothedQ23 + step);
+                }
                 if (nextAmp == v.ampSmoothedQ23)
                 {
                     v.ampMoving = false;
@@ -1051,7 +1324,16 @@ void Engine::renderChunk (Stereo* out, int n) noexcept
             bool stoppedEarly = false;
             while (len < n)
             {
-                const Q23 nextAmp = sat24 (cur + mulSplit15 (tgt - cur, aHi, aLo));
+                const Q23 diff = tgt - cur;
+                if (diff == 0)
+                {
+                    len = n;
+                    break;
+                }
+                Q23 step = mulSplit15 (diff, aHi, aLo);
+                if (step == 0)
+                    step = diff > 0 ? 1 : -1;
+                const Q23 nextAmp = sat24 (cur + step);
                 if (nextAmp == cur)
                 {
                     len = n;
@@ -1309,6 +1591,29 @@ void Engine::renderChunk (Stereo* out, int n) noexcept
     }
     output_.processBlockQ23 (dacWords, out, n);
 
+    if (modeFadeState_ == ModeFadeState::FadeOut)
+    {
+        for (int j = 0; j < n; ++j)
+        {
+            modeFade_ = std::max (0, modeFade_ - 1);
+            const double g = static_cast<double> (modeFade_) / 128.0;
+            out[j].l *= g;
+            out[j].r *= g;
+        }
+    }
+    else if (modeFadeState_ == ModeFadeState::FadeIn)
+    {
+        for (int j = 0; j < n; ++j)
+        {
+            modeFade_ = std::min (128, modeFade_ + 1);
+            const double g = static_cast<double> (modeFade_) / 128.0;
+            out[j].l *= g;
+            out[j].r *= g;
+        }
+        if (modeFade_ >= 128)
+            modeFadeState_ = ModeFadeState::Idle;
+    }
+
     if (anyActiveInChunk)
     {
         silentTicks_ = 0;
@@ -1326,37 +1631,96 @@ void Engine::renderChunk (Stereo* out, int n) noexcept
 
 void Engine::renderTicks (Stereo* out, int count) noexcept
 {
+    auto dispatchArp = [this] (const Arpeggiator::Event& ev) noexcept
+    {
+        if (ev.onNote >= 0 && ev.offNote >= 0 && ev.onNote != ev.offNote)
+        {
+            voiceNoteOn (ev.onNote, ev.onVel);
+            voiceNoteOff (ev.offNote, false);
+        }
+        else
+        {
+            if (ev.offNote >= 0)
+                voiceNoteOff (ev.offNote, false);
+            if (ev.onNote >= 0)
+                voiceNoteOn (ev.onNote, ev.onVel);
+        }
+    };
+
     int pos = 0;
     while (pos < count)
     {
         while (arp_.active() && arp_.ticksUntilEvent() == 0)
         {
             const auto ev = arp_.advance (0);
-            if (ev.offNote >= 0)
-                voiceNoteOff (ev.offNote, false);
-            if (ev.onNote >= 0)
-                voiceNoteOn (ev.onNote, ev.onVel);
+            dispatchArp (ev);
             if (ev.offNote < 0 && ev.onNote < 0)
                 break;
+        }
+        for (int part = 0; part < partCount(); ++part)
+        {
+            const Span range = span (part);
+            for (int i = range.first; i < range.first + range.count; ++i)
+            {
+                Voice& v = voices_[static_cast<std::size_t> (i)];
+                if (v.active && v.envUntilTick <= 1)
+                {
+                    v.envUntilTick = kEnvelopeInterval + 1;
+                    controlVoice (v, part, true, contModActive_);
+                }
+            }
         }
         if (untilControl_ <= 1)
         {
             untilControl_ = kEnvelopeInterval + 1;
             control();
         }
+        int minEnvTick = untilControl_ - 1;
+        for (int part = 0; part < partCount(); ++part)
+        {
+            const Span range = span (part);
+            for (int i = range.first; i < range.first + range.count; ++i)
+            {
+                const Voice& v = voices_[static_cast<std::size_t> (i)];
+                if (v.active)
+                    minEnvTick = std::min (minEnvTick, std::max (1, v.envUntilTick - 1));
+            }
+        }
+        const int fadeStep = (modeFadeState_ == ModeFadeState::FadeOut) ? std::max (1, modeFade_) : kChunkSize;
         const int arpStep = arp_.active() ? std::max (1, arp_.ticksUntilEvent()) : kChunkSize;
-        const int n = std::min ({ count - pos, untilControl_ - 1, arpStep, kChunkSize });
+        const int n = std::min ({ count - pos, minEnvTick, arpStep, fadeStep, kChunkSize });
         untilControl_ -= n;
+        for (Voice& v : voices_)
+            if (v.active)
+                v.envUntilTick -= n;
         renderChunk (out + pos, n);
         pos += n;
-        if (arp_.active())
+        if (modeFadeState_ == ModeFadeState::FadeOut && modeFade_ <= 0)
         {
-            const auto ev = arp_.advance (n);
-            if (ev.offNote >= 0)
-                voiceNoteOff (ev.offNote, false);
-            if (ev.onNote >= 0)
-                voiceNoteOn (ev.onNote, ev.onVel);
+            mode_ = pendingMode_;
+            for (Voice& v : voices_)
+            {
+                v.active = v.held = v.sustained = false;
+                v.ampEnv.reset();
+                v.filterEnv.reset();
+                v.pitchEnv.reset();
+                v.filter.reset();
+                v.ampBaseQ22 = v.ampTargetQ23 = v.ampSmoothedQ23 = 0;
+                v.ampSplit = {};
+                v.ampMoving = false;
+            }
+            for (PartState& s : parts_)
+            {
+                s.keyCount = 0;
+                s.hasPlayed = false;
+            }
+            arp_.clear();
+            modeFadeState_ = ModeFadeState::FadeIn;
         }
+        if (contModMoving_)
+            stepContinuousMod (n);
+        if (arp_.active())
+            dispatchArp (arp_.advance (n));
     }
 }
 
@@ -1398,16 +1762,35 @@ void Engine::render (float* left, float* right, int frames) noexcept
     for (int part = 0; part < partCount(); ++part)
         idleThreshold = std::max (idleThreshold, parts_[static_cast<std::size_t> (part)].delay.maxDelayTicks() + 8192 + 4096);
 
-    if (! arp_.active() && (! everTriggered_ || (! anyActive && silentTicks_ >= idleThreshold)))
+    if (! arp_.active() && modeFadeState_ == ModeFadeState::Idle
+        && (! everTriggered_ || (! anyActive && silentTicks_ >= idleThreshold)))
     {
+        if (! wasIdle_)
+        {
+            wasIdle_ = true;
+            resampler_.resetHistoryOnly();
+            for (PartState& s : parts_)
+            {
+                s.panLQ23 = s.panTargetLQ23;
+                s.panRQ23 = s.panTargetRQ23;
+                s.panLSplit = splitCoeff15 (s.panLQ23);
+                s.panRSplit = splitCoeff15 (s.panRQ23);
+            }
+            volCur_ = volume_;
+        }
         std::fill_n (left, frames, 0.0f);
         std::fill_n (right, frames, 0.0f);
         const int ticks = resampler_.advanceIdle (frames);
         advanceIdleTicks (ticks);
         return;
     }
+    wasIdle_ = false;
 
-    const double vol = volume_;
+    const double volTarget = volume_;
+    const bool volSteady = std::abs (volCur_ - volTarget) < 1.0e-7;
+    if (volSteady)
+        volCur_ = volTarget;
+
     if (resampler_.isPassthrough())
     {
         Stereo out[kChunkSize];
@@ -1416,10 +1799,24 @@ void Engine::render (float* left, float* right, int frames) noexcept
         {
             const int n = std::min (frames - pos, kChunkSize);
             renderTicks (out, n);
-            for (int i = 0; i < n; ++i)
+            if (volSteady)
             {
-                left[pos + i] = static_cast<float> (vol * out[i].l);
-                right[pos + i] = static_cast<float> (vol * out[i].r);
+                for (int i = 0; i < n; ++i)
+                {
+                    left[pos + i] = static_cast<float> (volTarget * out[i].l);
+                    right[pos + i] = static_cast<float> (volTarget * out[i].r);
+                }
+            }
+            else
+            {
+                for (int i = 0; i < n; ++i)
+                {
+                    volCur_ += (volTarget - volCur_) * volAlpha_;
+                    left[pos + i] = static_cast<float> (volCur_ * out[i].l);
+                    right[pos + i] = static_cast<float> (volCur_ * out[i].r);
+                }
+                if (std::abs (volCur_ - volTarget) < 1.0e-7)
+                    volCur_ = volTarget;
             }
             pos += n;
         }
@@ -1437,16 +1834,36 @@ void Engine::render (float* left, float* right, int frames) noexcept
         if (needed <= maxTickBuf)
         {
             renderTicks (tickBuf, needed);
-            resampler_.processBlockFromTicks (tickBuf, left + pos, right + pos, sub, vol);
+            if (volSteady)
+            {
+                resampler_.processBlockFromTicks (tickBuf, left + pos, right + pos, sub, volTarget);
+            }
+            else
+            {
+                resampler_.processBlockFromTicks (tickBuf, left + pos, right + pos, sub, 1.0);
+                for (int i = 0; i < sub; ++i)
+                {
+                    volCur_ += (volTarget - volCur_) * volAlpha_;
+                    left[pos + i] = static_cast<float> (volCur_ * left[pos + i]);
+                    right[pos + i] = static_cast<float> (volCur_ * right[pos + i]);
+                }
+                if (std::abs (volCur_ - volTarget) < 1.0e-7)
+                    volCur_ = volTarget;
+            }
         }
         else
         {
             for (int i = 0; i < sub; ++i)
             {
                 const Stereo out = resampler_.process ([this] { return tick(); });
-                left[pos + i] = static_cast<float> (vol * out.l);
-                right[pos + i] = static_cast<float> (vol * out.r);
+                if (! volSteady)
+                    volCur_ += (volTarget - volCur_) * volAlpha_;
+                const double g = volSteady ? volTarget : volCur_;
+                left[pos + i] = static_cast<float> (g * out.l);
+                right[pos + i] = static_cast<float> (g * out.r);
             }
+            if (! volSteady && std::abs (volCur_ - volTarget) < 1.0e-7)
+                volCur_ = volTarget;
         }
         pos += sub;
     }

@@ -554,10 +554,11 @@ private:
 
     static double convertColoredQ23 (Q23 w, const std::array<double, 256>& ladder) noexcept
     {
-        // Frame the 24-bit signed word to 18 bits via arithmetic truncation.
+        // Frame the 24-bit signed word to 18 bits with symmetric truncation around zero.
         if (w > -64 && w < 64)
             return 0.0;
-        const std::int32_t code = std::clamp (w >> 6, -131072, 131071);
+        const std::int32_t trunc = w >= 0 ? (w >> 6) : -((-w) >> 6);
+        const std::int32_t code = std::clamp (trunc, -131072, 131071);
         const auto segment = static_cast<std::size_t> ((code + 131072) >> 10);
         return static_cast<double> (code) * (1.0 / 131072.0) + ladder[segment];
     }
@@ -633,7 +634,7 @@ private:
     static constexpr std::size_t kDigitalDelaySize = 64;
     static constexpr std::size_t kDigitalDelayMask = kDigitalDelaySize - 1;
     static constexpr std::size_t kDigitalDelaySamples = oversampling::Downsampler8<Double2>::latencySamples;
-    static constexpr int kAnalogWarmupSamples = static_cast<int> (kDigitalDelaySamples) + 3;
+    static constexpr int kAnalogWarmupSamples = 68;
 
     oversampling::Downsampler8<Double2> down_;
     FirstOrder buffer_, jack_, panel_;

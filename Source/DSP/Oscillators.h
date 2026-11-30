@@ -330,7 +330,8 @@ public:
         detuneTarget_ = toQ23 (mapping::superDetuneReg (detune));
         mixTarget_ = toQ23 (mapping::superMixSide (mix));
         const double inc = std::clamp (2.0 * hz_ / kEngineRate, 1.0e-5, 0.99);
-        fTarget_ = toQ23 (std::min (0.99, 1.53125 * inc));
+        // Jury test: Stage 2 HPF (2*f in both integrators, q=1) is unstable above f=(sqrt(5)-1)/2=0.618.
+        fTarget_ = toQ23 (std::min (0.58, 1.53125 * inc));
         if (fresh_)
         {
             centreStep_ = centreStepTarget_;
@@ -387,9 +388,8 @@ public:
         const Q23 p5 = wrap24 (phase_[5] + step_[5]); phase_[5] = p5;
         const Q23 p6 = wrap24 (phase_[6] + step_[6]); phase_[6] = p6;
 
-        const std::int32_t sides = mul8 (p0, mix8_, 7) + mul8 (p1, mix8_, 7) + mul8 (p2, mix8_, 7)
-                                 + mul8 (p4, mix8_, 7) + mul8 (p5, mix8_, 7) + mul8 (p6, mix8_, 7);
-        const Q23 sumSat = sat24 (mul8 (p3, 25, 7) + sides);
+        const std::int32_t sidesRaw = p0 + p1 + p2 + p4 + p5 + p6;
+        const Q23 sumSat = sat24 (mul8 (p3, 25, 7) + mulQ15 (sidesRaw, mixQ15_));
         const Q23 hpIn = sat24 (mulSplit15x2 (sumSat, attenSplit_.hi, attenSplit_.lo));
 
         low1_ = sat24 (low1_ + mulSplit15 (band1_, fSplit_.hi, fSplit_.lo));
@@ -406,7 +406,7 @@ public:
     void processBlockQ23 (Q23* out, int n) noexcept
     {
         int i = 0;
-        while (i < n && (detuneMoving_ || mixMoving_))
+        while (i < n && isMoving())
             out[i++] = processQ23();
         if (i >= n)
             return;
@@ -415,8 +415,7 @@ public:
         Int32x4 phHi = Int32x4::make (phase_[4], phase_[5], phase_[6], 0);
         const Int32x4 stLo = Int32x4::make (step_[0], step_[1], step_[2], step_[3]);
         const Int32x4 stHi = Int32x4::make (step_[4], step_[5], step_[6], 0);
-        const Int32x4 mxLo = Int32x4::make (mix8_, mix8_, mix8_, 25);
-        const Int32x4 mxHi = Int32x4::make (mix8_, mix8_, mix8_, 0);
+        const std::int32_t mxQ15 = mixQ15_;
         const std::int32_t attHi = attenSplit_.hi, attLo = attenSplit_.lo;
         const std::int32_t fHi = fSplit_.hi, fLo = fSplit_.lo;
         Q23 low1 = low1_, band1 = band1_, low2 = low2_, band2 = band2_;
@@ -429,8 +428,8 @@ public:
             phHi = wrap24x4 (phHi + stHi);
             wrapped = phLo[3] < before;
 
-            const Int32x4 wSum = ((phLo * mxLo) >> 7) + ((phHi * mxHi) >> 7);
-            const Q23 sumSat = sat24 (wSum[0] + wSum[1] + wSum[2] + wSum[3]);
+            const std::int32_t sidesRaw = phLo[0] + phLo[1] + phLo[2] + phHi[0] + phHi[1] + phHi[2];
+            const Q23 sumSat = sat24 (mul8 (phLo[3], 25, 7) + mulQ15 (sidesRaw, mxQ15));
             const Q23 hpIn = sat24 (mulSplit15x2 (sumSat, attHi, attLo));
 
             low1 = sat24 (low1 + mulSplit15 (band1, fHi, fLo));
@@ -476,7 +475,7 @@ public:
         const Int32x4 st5 = Int32x4::make (s[0]->step_[5], s[1]->step_[5], s[2]->step_[5], s[3]->step_[5]);
         const Int32x4 st6 = Int32x4::make (s[0]->step_[6], s[1]->step_[6], s[2]->step_[6], s[3]->step_[6]);
 
-        const Int32x4 mix8 = Int32x4::make (s[0]->mix8_, s[1]->mix8_, s[2]->mix8_, s[3]->mix8_);
+        const Int32x4 mixQ15 = Int32x4::make (s[0]->mixQ15_, s[1]->mixQ15_, s[2]->mixQ15_, s[3]->mixQ15_);
         const Int32x4 attHi = Int32x4::make (s[0]->attenSplit_.hi, s[1]->attenSplit_.hi, s[2]->attenSplit_.hi, s[3]->attenSplit_.hi);
         const Int32x4 attLo = Int32x4::make (s[0]->attenSplit_.lo, s[1]->attenSplit_.lo, s[2]->attenSplit_.lo, s[3]->attenSplit_.lo);
         const Int32x4 fHi = Int32x4::make (s[0]->fSplit_.hi, s[1]->fSplit_.hi, s[2]->fSplit_.hi, s[3]->fSplit_.hi);
@@ -504,9 +503,8 @@ public:
             ph5 = wrap24x4 (ph5 + st5);
             ph6 = wrap24x4 (ph6 + st6);
 
-            const Int32x4 sides012 = ((ph0 * mix8) >> 7) + ((ph1 * mix8) >> 7) + ((ph2 * mix8) >> 7);
-            const Int32x4 sides456 = ((ph4 * mix8) >> 7) + ((ph5 * mix8) >> 7) + ((ph6 * mix8) >> 7);
-            const Int32x4 sum = ((ph3 * c25) >> 7) + sides012 + sides456;
+            const Int32x4 sidesRaw = ph0 + ph1 + ph2 + ph4 + ph5 + ph6;
+            const Int32x4 sum = ((ph3 * c25) >> 7) + mulQ15x4 (sidesRaw, mixQ15);
             const Int32x4 sumSat = sat24x4 (sum);
             const Int32x4 hpIn = sat24x4 (mulSplit15x2x4 (sumSat, attHi, attLo));
 
@@ -555,13 +553,15 @@ private:
 
     void updateMixCache() noexcept
     {
-        mix8_ = mixCur_ >> 16;
+        const std::int32_t rawQ15 = mixCur_ >> 8;
+        const std::int32_t shifted = std::max<std::int32_t> (0, rawQ15 - 400);
+        mixQ15_ = 256 + static_cast<std::int32_t> ((static_cast<std::int64_t> (shifted) * 8192) / 8128);
         attenSplit_ = splitCoeff15 (kQ23Max - sat24 (mul8 (mixCur_, 70, 5)));
     }
 
     std::array<Q23, 7> phase_ {}, step_ {};
     double hz_ { 440.0 };
-    std::int32_t centreStep_ { 0 }, centreStepTarget_ { 0 }, mix8_ { 0 };
+    std::int32_t centreStep_ { 0 }, centreStepTarget_ { 0 }, mixQ15_ { 256 };
     Q23 detuneCur_ { 0 }, detuneTarget_ { 0 };
     Q23 mixCur_ { 0 }, mixTarget_ { 0 }, fQ23_ { 8192 }, fTarget_ { 8192 };
     Coeff15 fSplit_ { splitCoeff15 (8192) }, attenSplit_ { splitCoeff15 (kQ23Max) };
@@ -599,8 +599,8 @@ public:
         {
             f_ = fTarget_;
             qHalf_ = qHalfTarget_;
-            fc_ = splitCoeff15 (f_);
-            qc_ = splitCoeff15 (qHalf_);
+            fQ15_ = f_ >> 8;
+            qQ15_ = qHalf_ >> 8;
             fMoving_ = qMoving_ = false;
             fresh_ = false;
         }
@@ -616,13 +616,13 @@ public:
         if (fMoving_)
         {
             f_ = smoothStepQ23 (f_, fTarget_, 11);
-            fc_ = splitCoeff15 (f_);
+            fQ15_ = f_ >> 8;
             fMoving_ = f_ != fTarget_;
         }
         if (qMoving_)
         {
             qHalf_ = smoothStepQ23 (qHalf_, qHalfTarget_, 11);
-            qc_ = splitCoeff15 (qHalf_);
+            qQ15_ = qHalf_ >> 8;
             qMoving_ = qHalf_ != qHalfTarget_;
         }
 
@@ -632,21 +632,23 @@ public:
         s1_ = nextS1;
         s2_ = nextS2;
 
-        const Q23 x1 = sat24 (mulSplit15 (nextS2, qc_.hi, qc_.lo) + (nextS2 >> 9));
+        const Q23 x1 = sat24 (mulQ15 (nextS2, qQ15_) + (nextS2 >> 9));
         const Q23 low1Prev = low1_;
         const Q23 low2Prev = low2_;
 
-        low1_ = sat24 (low1_ + mulSplit15 (band1_, fc_.hi, fc_.lo));
-        const Q23 h1 = sat24 (x1 - sat24 (low1_ + mulSplit15x2 (band1_, qc_.hi, qc_.lo)));
-        band1_ = sat24 (band1_ + mulSplit15 (h1, fc_.hi, fc_.lo));
+        low1_ = sat24 (low1_ + mulQ15 (band1_, fQ15_));
+        const Q23 h1 = sat24 (x1 - sat24 (low1_ + mulQ15x2 (band1_, qQ15_)));
+        band1_ = sat24 (band1_ + mulQ15 (h1, fQ15_));
 
-        const Q23 x2 = sat24 (mulImmediate15 (low1Prev, 53, 97, 6));
-        low2_ = sat24 (low2_ + mulSplit15 (band2_, fc_.hi, fc_.lo));
-        const Q23 h2 = sat24 (x2 - sat24 (low2_ + mulSplit15x2 (band2_, qc_.hi, qc_.lo)));
-        band2_ = sat24 (band2_ + mulSplit15 (h2, fc_.hi, fc_.lo));
+        // Attenuate 30/64 before Stage 2 saturation so linear behavior (CTRL2 <= 101) is
+        // unchanged while CTRL2 = 127 keeps full +6.58 dB resonant headroom.
+        const Q23 x2 = sat24 (mul8 (mulImmediate15 (low1Prev, 53, 97, 6), 30, 6));
+        low2_ = sat24 (low2_ + mulQ15 (band2_, fQ15_));
+        const Q23 h2 = sat24 (x2 - sat24 (low2_ + mulQ15x2 (band2_, qQ15_)));
+        band2_ = sat24 (band2_ + mulQ15 (h2, fQ15_));
 
         const Q23 comp = sat24 (sat24 (mul8 (qHalf_, 38, 3)) + 1509888);
-        return mul8 (sat24 (mulCoeff15x2 (low2Prev, comp)), 30, 6);
+        return sat24 (mulQ15x2 (low2Prev, comp >> 8));
     }
 
     double process (Random& random) noexcept { return fromQ23 (processQ23 (random)); }
@@ -655,7 +657,7 @@ private:
     Q23 s1_ { 0 }, s2_ { 0 };
     Q23 f_ { 167772 }, fTarget_ { 167772 };
     Q23 qHalf_ { kQ23One >> 1 }, qHalfTarget_ { kQ23One >> 1 };
-    Coeff15 fc_ { splitCoeff15 (167772) }, qc_ { splitCoeff15 (kQ23One >> 1) };
+    std::int32_t fQ15_ { 655 }, qQ15_ { 16384 };
     Q23 low1_ { 0 }, band1_ { 0 }, low2_ { 0 }, band2_ { 0 };
     bool fMoving_ { false }, qMoving_ { false }, fresh_ { true };
 };
@@ -674,11 +676,15 @@ public:
     {
         std::fill (buffer_.begin(), buffer_.end(), std::uint16_t { 0 });
         write_ = 0;
-        dc_ = 0;
+        dcAcc_ = 0;
         fresh_ = true;
     }
 
-    void retrigger() noexcept {}
+    void retrigger (bool snapPitch = false) noexcept
+    {
+        if (snapPitch)
+            d1Q16_ = d1TargetQ16_;
+    }
 
     void configure (double hz, double harmonics, double amount) noexcept
     {
@@ -714,8 +720,7 @@ public:
         const Q23 tap2 = readLerpQ23 (d2Q16);
 
         const Q23 loop = sat24 (mul8 (rawSawPhase, 35, 6) + mul8 (tap1, 40, 6) + mul8 (mulCoeff15 (tap2, amt_), 102, 6));
-        const Q23 hp = sat24 (mulImmediate15 (loop, 127, 96, 7) + dc_);
-        dc_ = sat24 (dc_ + mulImmediate15 (hp, -1, 64, 7));
+        const Q23 hp = stepDcBlock256 (mulImmediate15 (loop, 127, 96, 7), dcAcc_);
 
         if (! buffer_.empty())
             buffer_[static_cast<std::size_t> (write_)] = packDelay16 (mul8 (hp, 42, 6));
@@ -742,7 +747,8 @@ private:
     std::vector<std::uint16_t> buffer_;
     int write_ { 0 };
     std::int32_t d1Q16_ { 100 << 16 }, d1TargetQ16_ { 100 << 16 };
-    Q23 h_ { 0 }, hTarget_ { 0 }, amt_ { 0 }, amtTarget_ { 0 }, dc_ { 0 };
+    Q23 h_ { 0 }, hTarget_ { 0 }, amt_ { 0 }, amtTarget_ { 0 };
+    std::int64_t dcAcc_ { 0 };
     bool fresh_ { true };
 };
 
@@ -757,6 +763,7 @@ public:
         double ctrl1 { 0.0 }, ctrl2 { 0.0 }, width2 { 0.0 }, xmod { 0.0 };
         double gain1 { 1.0 }, gain2 { 0.0 };
         bool sync { false }, ring { false };
+        int pitchSmoothShift { 6 };
     };
 
     void prepare()
@@ -764,15 +771,15 @@ public:
         feedback_.prepare();
     }
 
-    void trigger (Random& random, Wave1 wave, bool fresh) noexcept
+    void trigger (Random& random, Wave1 wave, bool fresh, bool snapFeedback = false) noexcept
     {
-        super_.trigger (random);
         if (fresh)
         {
+            super_.trigger (random);
             p1_ = wrap24 (static_cast<std::int32_t> (random.next() >> 8));
             p2_ = wrap24 (static_cast<std::int32_t> (random.next() >> 8));
             last2_ = 0;
-            dc_ = 0;
+            dcAcc_ = 0;
             noise_.reset (random);
             noise2S1_ = wrap24 (static_cast<std::int32_t> (random.next() >> 8));
             noise2S2_ = wrap24 (static_cast<std::int32_t> (random.next() >> 8)) >> 1;
@@ -782,7 +789,7 @@ public:
             freshSmooth_ = true;
         }
         if (wave == Wave1::FeedbackOsc)
-            feedback_.retrigger();
+            feedback_.retrigger (snapFeedback);
     }
 
     void configure (const Controls& c) noexcept
@@ -862,15 +869,14 @@ public:
         }
         else
         {
-            pitchMoving_ = inc1_ != inc1Target_ || inc2_ != inc2Target_;
-            if (! pitchMoving_)
-                ratioQ16_ = exactRatioQ16_;
+            pitchMoving_ = inc1_ != inc1Target_ || inc2_ != inc2Target_ || ratioQ16_ != exactRatioQ16_;
             shapeMoving_ = shape_ != shapeTarget_;
             pw2Moving_ = pw2_ != pw2Target_;
             balMoving_ = bal_ != balTarget_;
             fmMoving_ = fmGain_ != fmTarget_;
         }
 
+        pitchShift_ = std::clamp (c.pitchSmoothShift, 4, 10);
         fm_ = (fmGain_ > 0 || fmTarget_ > 0) && c_.wave1 != Wave1::SuperSaw && c_.wave1 != Wave1::Noise;
     }
 
@@ -902,21 +908,18 @@ public:
         }
         if (pitchMoving_)
         {
-            inc1_ = smoothStepQ23 (inc1_, inc1Target_, 6);
-            inc2_ = smoothStepQ23 (inc2_, inc2Target_, 6);
+            inc1_ = smoothStepQ23 (inc1_, inc1Target_, pitchShift_);
+            inc2_ = smoothStepQ23 (inc2_, inc2Target_, pitchShift_);
             osc2SawWin_ = osc::makeSawWindowCoeffs (inc2_, 4);
-            pitchMoving_ = inc1_ != inc1Target_ || inc2_ != inc2Target_;
-            if (pitchMoving_)
+            const std::int64_t rDiff = exactRatioQ16_ - ratioQ16_;
+            if (rDiff != 0)
             {
-                ratioQ16_ = inc1_ > 0
-                    ? std::clamp<std::int64_t> (
-                          (static_cast<std::int64_t> (std::max<Q23> (0, inc2_)) * 65536LL) / inc1_, 0, 2000LL << 16)
-                    : 65536;
+                std::int64_t rStep = rDiff >> pitchShift_;
+                if (rStep == 0)
+                    rStep = rDiff > 0 ? 1 : -1;
+                ratioQ16_ += rStep;
             }
-            else
-            {
-                ratioQ16_ = exactRatioQ16_;
-            }
+            pitchMoving_ = inc1_ != inc1Target_ || inc2_ != inc2Target_ || ratioQ16_ != exactRatioQ16_;
         }
 
         const Q23 inc1Fm = std::clamp<Q23> (inc1_ + mulQ23 (fmGain_, last2_), -8371830, 8371830);
@@ -926,7 +929,10 @@ public:
             const bool needNoise = c_.wave1 == Wave1::Noise || prevC_.wave1 == Wave1::Noise;
             const bool needFb = c_.wave1 == Wave1::FeedbackOsc || prevC_.wave1 == Wave1::FeedbackOsc;
             const bool needP1 = c_.wave1 != Wave1::SuperSaw || prevC_.wave1 != Wave1::SuperSaw;
-            const Q23 p1Inc = (fm_ && c_.wave1 != Wave1::SuperSaw && c_.wave1 != Wave1::Noise) ? inc1Fm : inc1_;
+            const bool needFm1 = (fmGain_ > 0 || fmTarget_ > 0)
+                                 && ((c_.wave1 != Wave1::SuperSaw && c_.wave1 != Wave1::Noise)
+                                     || (prevC_.wave1 != Wave1::SuperSaw && prevC_.wave1 != Wave1::Noise));
+            const Q23 p1Inc = needFm1 ? inc1Fm : inc1_;
             if (needP1)
                 p1_ = wrap24 (p1_ + p1Inc);
             const Q23 superVal = needSuper ? super_.processQ23() : 0;
@@ -994,9 +1000,7 @@ public:
             const Q23 mix = static_cast<Q23> ((static_cast<std::int64_t> (mixOld) * modeFade_
                                                + static_cast<std::int64_t> (mixNew) * (256 - modeFade_)) >> 8);
             --modeFade_;
-            const Q23 y = sat24 (mix + dc_);
-            dc_ = sat24 (dc_ + mulImmediate15 (y, -1, 120, 7));
-            return y;
+            return stepDcBlock2048 (mix, dcAcc_);
         }
 
         Q23 first = 0;
@@ -1053,9 +1057,7 @@ public:
 
         const Q23 mix = sat24 (mulSplit15 (first, invBalSplit_.hi, invBalSplit_.lo)
                                + mulSplit15 (second, balSplit_.hi, balSplit_.lo));
-        const Q23 y = sat24 (mix + dc_);
-        dc_ = sat24 (dc_ + mulImmediate15 (y, -1, 120, 7));
-        return y;
+        return stepDcBlock2048 (mix, dcAcc_);
     }
 
     void processBlockQ23 (Q23* out, int n, Random& random) noexcept
@@ -1129,15 +1131,10 @@ public:
             if (osc1Only)
             {
                 advanceOsc2Idle (sub);
-                Q23 dc = dc_;
+                std::int64_t dcAcc = dcAcc_;
                 for (int k = 0; k < sub; ++k)
-                {
-                    const Q23 mix = sat24 (mulSplit15 (firstBuf[k], invHi, invLo));
-                    const Q23 y = sat24 (mix + dc);
-                    dc = sat24 (dc + mulImmediate15 (y, -1, 120, 7));
-                    out[i + k] = y;
-                }
-                dc_ = dc;
+                    out[i + k] = stepDcBlock2048 (sat24 (mulSplit15 (firstBuf[k], invHi, invLo)), dcAcc);
+                dcAcc_ = dcAcc;
             }
             else
             {
@@ -1174,7 +1171,6 @@ public:
         const Int32x4 invLo = Int32x4::make (ops[0]->invBalSplit_.lo, ops[1]->invBalSplit_.lo, ops[2]->invBalSplit_.lo, ops[3]->invBalSplit_.lo);
         const Int32x4 balHi = Int32x4::make (ops[0]->balSplit_.hi, ops[1]->balSplit_.hi, ops[2]->balSplit_.hi, ops[3]->balSplit_.hi);
         const Int32x4 balLo = Int32x4::make (ops[0]->balSplit_.lo, ops[1]->balSplit_.lo, ops[2]->balSplit_.lo, ops[3]->balSplit_.lo);
-        const Int32x4 c120 = Int32x4::splat (120);
 
         SuperSaw* const supers[4] { &ops[0]->super_, &ops[1]->super_, &ops[2]->super_, &ops[3]->super_ };
         Q23* const o0 = out[0]; Q23* const o1 = out[1]; Q23* const o2 = out[2]; Q23* const o3 = out[3];
@@ -1191,23 +1187,24 @@ public:
             {
                 for (int lane = 0; lane < 4; ++lane)
                     ops[lane]->advanceOsc2Idle (sub);
-                Int32x4 dc = Int32x4::make (ops[0]->dc_, ops[1]->dc_, ops[2]->dc_, ops[3]->dc_);
+                std::array<std::int64_t, 4> dcAcc { ops[0]->dcAcc_, ops[1]->dcAcc_, ops[2]->dcAcc_, ops[3]->dcAcc_ };
                 for (int k = 0; k < sub; ++k)
                 {
                     const Int32x4 fVec = Int32x4::make (first[0][k], first[1][k], first[2][k], first[3][k]);
                     const Int32x4 mix = sat24x4 (mulSplit15x4 (fVec, invHi, invLo));
-                    const Int32x4 y = sat24x4 (mix + dc);
-                    dc = sat24x4 (dc + ((-y) >> 7) + (((y >> 7) * c120) >> 7));
-                    o0[i + k] = y[0]; o1[i + k] = y[1]; o2[i + k] = y[2]; o3[i + k] = y[3];
+                    o0[i + k] = stepDcBlock2048 (mix[0], dcAcc[0]);
+                    o1[i + k] = stepDcBlock2048 (mix[1], dcAcc[1]);
+                    o2[i + k] = stepDcBlock2048 (mix[2], dcAcc[2]);
+                    o3[i + k] = stepDcBlock2048 (mix[3], dcAcc[3]);
                 }
                 for (int lane = 0; lane < 4; ++lane)
-                    ops[lane]->dc_ = dc[lane];
+                    ops[lane]->dcAcc_ = dcAcc[static_cast<std::size_t> (lane)];
             }
             else if (allWave2Saw)
             {
                 Int32x4 p2 = Int32x4::make (ops[0]->p2_, ops[1]->p2_, ops[2]->p2_, ops[3]->p2_);
                 const Int32x4 inc2 = Int32x4::make (ops[0]->inc2_, ops[1]->inc2_, ops[2]->inc2_, ops[3]->inc2_);
-                Int32x4 dc = Int32x4::make (ops[0]->dc_, ops[1]->dc_, ops[2]->dc_, ops[3]->dc_);
+                std::array<std::int64_t, 4> dcAcc { ops[0]->dcAcc_, ops[1]->dcAcc_, ops[2]->dcAcc_, ops[3]->dcAcc_ };
                 Int32x4 lastSec = Int32x4::zero();
                 for (int k = 0; k < sub; ++k)
                 {
@@ -1220,14 +1217,15 @@ public:
                     lastSec = sec;
                     const Int32x4 fVec = Int32x4::make (first[0][k], first[1][k], first[2][k], first[3][k]);
                     const Int32x4 mix = sat24x4 (mulSplit15x4 (fVec, invHi, invLo) + mulSplit15x4 (sec, balHi, balLo));
-                    const Int32x4 y = sat24x4 (mix + dc);
-                    dc = sat24x4 (dc + ((-y) >> 7) + (((y >> 7) * c120) >> 7));
-                    o0[i + k] = y[0]; o1[i + k] = y[1]; o2[i + k] = y[2]; o3[i + k] = y[3];
+                    o0[i + k] = stepDcBlock2048 (mix[0], dcAcc[0]);
+                    o1[i + k] = stepDcBlock2048 (mix[1], dcAcc[1]);
+                    o2[i + k] = stepDcBlock2048 (mix[2], dcAcc[2]);
+                    o3[i + k] = stepDcBlock2048 (mix[3], dcAcc[3]);
                 }
                 for (int lane = 0; lane < 4; ++lane)
                 {
                     ops[lane]->p2_ = p2[lane];
-                    ops[lane]->dc_ = dc[lane];
+                    ops[lane]->dcAcc_ = dcAcc[static_cast<std::size_t> (lane)];
                     ops[lane]->last2_ = lastSec[lane];
                 }
             }
@@ -1274,18 +1272,13 @@ private:
     {
         const std::int32_t iHi = invBalSplit_.hi, iLo = invBalSplit_.lo;
         const std::int32_t bHi = balSplit_.hi, bLo = balSplit_.lo;
-        Q23 dc = dc_;
+        std::int64_t dcAcc = dcAcc_;
         if (bal_ == 0)
         {
             advanceOsc2Idle (sub);
             for (int k = 0; k < sub; ++k)
-            {
-                const Q23 mix = sat24 (mulSplit15 (src[k], iHi, iLo));
-                const Q23 y = sat24 (mix + dc);
-                dc = sat24 (dc + mulImmediate15 (y, -1, 120, 7));
-                dst[k] = y;
-            }
-            dc_ = dc;
+                dst[k] = stepDcBlock2048 (sat24 (mulSplit15 (src[k], iHi, iLo)), dcAcc);
+            dcAcc_ = dcAcc;
             return;
         }
 
@@ -1301,10 +1294,7 @@ private:
                 {
                     p2 = wrap24 (p2 + inc2);
                     lastSec = osc::pulseQ23 (p2, inc2, pw2);
-                    const Q23 mix = sat24 (mulSplit15 (src[k], iHi, iLo) + mulSplit15 (lastSec, bHi, bLo));
-                    const Q23 y = sat24 (mix + dc);
-                    dc = sat24 (dc + mulImmediate15 (y, -1, 120, 7));
-                    dst[k] = y;
+                    dst[k] = stepDcBlock2048 (sat24 (mulSplit15 (src[k], iHi, iLo) + mulSplit15 (lastSec, bHi, bLo)), dcAcc);
                 }
                 break;
             case Wave2::Saw:
@@ -1312,10 +1302,7 @@ private:
                 {
                     p2 = wrap24 (p2 + inc2);
                     lastSec = osc::osc2SawFastQ23 (p2, osc2Win);
-                    const Q23 mix = sat24 (mulSplit15 (src[k], iHi, iLo) + mulSplit15 (lastSec, bHi, bLo));
-                    const Q23 y = sat24 (mix + dc);
-                    dc = sat24 (dc + mulImmediate15 (y, -1, 120, 7));
-                    dst[k] = y;
+                    dst[k] = stepDcBlock2048 (sat24 (mulSplit15 (src[k], iHi, iLo) + mulSplit15 (lastSec, bHi, bLo)), dcAcc);
                 }
                 break;
             case Wave2::Triangle:
@@ -1323,10 +1310,7 @@ private:
                 {
                     p2 = wrap24 (p2 + inc2);
                     lastSec = osc::osc2TriangleQ23 (p2);
-                    const Q23 mix = sat24 (mulSplit15 (src[k], iHi, iLo) + mulSplit15 (lastSec, bHi, bLo));
-                    const Q23 y = sat24 (mix + dc);
-                    dc = sat24 (dc + mulImmediate15 (y, -1, 120, 7));
-                    dst[k] = y;
+                    dst[k] = stepDcBlock2048 (sat24 (mulSplit15 (src[k], iHi, iLo) + mulSplit15 (lastSec, bHi, bLo)), dcAcc);
                 }
                 break;
             case Wave2::Noise:
@@ -1334,15 +1318,12 @@ private:
                 {
                     p2 = wrap24 (p2 + inc2);
                     lastSec = nextOsc2NoiseQ23();
-                    const Q23 mix = sat24 (mulSplit15 (src[k], iHi, iLo) + mulSplit15 (lastSec, bHi, bLo));
-                    const Q23 y = sat24 (mix + dc);
-                    dc = sat24 (dc + mulImmediate15 (y, -1, 120, 7));
-                    dst[k] = y;
+                    dst[k] = stepDcBlock2048 (sat24 (mulSplit15 (src[k], iHi, iLo) + mulSplit15 (lastSec, bHi, bLo)), dcAcc);
                 }
                 break;
         }
         p2_ = p2;
-        dc_ = dc;
+        dcAcc_ = dcAcc;
         last2_ = c_.wave2 == Wave2::Triangle ? sat24 ((static_cast<std::int64_t> (lastSec) * 8) / 5) : lastSec;
     }
 
@@ -1354,10 +1335,11 @@ private:
     Coeff15 balSplit_ { splitCoeff15 (0) }, invBalSplit_ { splitCoeff15 (kQ23Max) };
     Q23 shape_ { 0 }, shapeTarget_ { 0 };
     Q23 pw2_ { 0 }, pw2Target_ { 0 };
-    Q23 last2_ { 0 }, fmGain_ { 0 }, fmTarget_ { 0 }, dc_ { 0 };
+    Q23 last2_ { 0 }, fmGain_ { 0 }, fmTarget_ { 0 };
+    std::int64_t dcAcc_ { 0 };
     Q23 noise2S1_ { 0 }, noise2S2_ { 0 };
     std::int64_t ratioQ16_ { 65536 }, exactRatioQ16_ { 65536 };
-    int modeFade_ { 0 };
+    int modeFade_ { 0 }, pitchShift_ { 6 };
     bool fm_ { false }, shapeMoving_ { false }, pw2Moving_ { false }, balMoving_ { false };
     bool pitchMoving_ { false }, fmMoving_ { false }, freshSmooth_ { true };
     SuperSaw super_;

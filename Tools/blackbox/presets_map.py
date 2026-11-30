@@ -31,7 +31,7 @@ def events(params,matrix=False):
         if k in params:
             i,n=params[k][0],params[k][1];ev.append(f'0 set {name} {f(i,n)}')
     i=params['a_osc2_waveform'][0]
-    ev.append(f'0 set osc2.wave {min(i,2)}')   # NOISE (JP-8080) falls back to triangle
+    ev.append(f'0 set osc2.wave {min(i,3)}')
     if i==0:
         ev.append(f"0 set osc2.pw {params['a_osc2_ctrl1'][0]}");ev.append(f"0 set osc2.pwm {params['a_osc2_ctrl2'][0]}")
     return ev

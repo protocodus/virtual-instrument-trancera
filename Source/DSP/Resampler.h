@@ -20,10 +20,11 @@ public:
         ratDen_ = 1;
         if (! passthrough_)
         {
-            static constexpr std::array<std::pair<int, int>, 4> exactRatios { {
+            static constexpr std::array<std::pair<int, int>, 5> exactRatios { {
                 { 2, 1 },     // 44100 Hz
                 { 147, 80 },  // 48000 Hz
                 { 147, 160 }, // 96000 Hz
+                { 1, 2 },     // 176400 Hz
                 { 147, 320 }  // 192000 Hz
             } };
             for (const auto& [num, den] : exactRatios)
@@ -38,7 +39,7 @@ public:
             }
         }
 
-        const double cutoff = std::min ({ 0.5 * hostRate - 700.0, 40000.0 }) / kEngineRate;
+        const double cutoff = std::min ({ 0.5 * hostRate - 1300.0, 40000.0 }) / kEngineRate;
         const auto buildRow = [cutoff] (double frac, float* row) noexcept
         {
             double sum = 0.0;
@@ -93,6 +94,8 @@ public:
         ratPhase_ = 0;
         write_ = 0;
     }
+
+    void resetHistoryOnly() noexcept { historyF_.fill (0.0f); }
 
     bool isPassthrough() const noexcept { return passthrough_; }
 
@@ -207,7 +210,7 @@ public:
 
 private:
     static constexpr int taps = 128, half = taps / 2, phases = 512;
-    static constexpr double beta = 8.0;
+    static constexpr double beta = 9.5;
 
     TRANCERA_FORCE_INLINE void pushSample (Stereo s) noexcept
     {

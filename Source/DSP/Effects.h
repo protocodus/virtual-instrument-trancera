@@ -94,18 +94,23 @@ public:
     {
         if (moving_)
             stepCoeffs();
+        auto mulQ14Rtz = [] (Q23 v, std::int32_t q14) noexcept -> Q23
+        {
+            const std::int64_t p = static_cast<std::int64_t> (v) * q14;
+            return static_cast<Q23> (p >= 0 ? (p >> 14) : -((-p) >> 14));
+        };
         // Treble stage runs on the previous sample's cut-scaled bass output before bass updates its latch.
-        const Q23 yT = sat24 (yBoutPrevQ_ + mulSplit15 (xT1Q_, negBTSplit_.hi, negBTSplit_.lo)
-                                          + mulSplit15 (yT1Q_, aTSplit_.hi, aTSplit_.lo));
+        const Q23 yT = sat24 (yBoutPrevQ_ + mulQ15Rtz (xT1Q_, negBTQ15_)
+                                          + mulQ15Rtz (yT1Q_, aTQ15_));
         xT1Q_ = yBoutPrevQ_;
         yT1Q_ = yT;
-        const Q23 out = sat24 (mulSplit15x2 (yT, gBoostSplit_.hi, gBoostSplit_.lo));
+        const Q23 out = sat24 (mulQ14Rtz (yT, gBoostQ15_));
 
-        const Q23 yB = sat24 (x + mulSplit15 (xB1Q_, negBBSplit_.hi, negBBSplit_.lo)
-                                + mulSplit15 (yB1Q_, aBSplit_.hi, aBSplit_.lo));
+        const Q23 yB = sat24 (x + mulQ15Rtz (xB1Q_, negBBQ15_)
+                                + mulQ15Rtz (yB1Q_, aBQ15_));
         xB1Q_ = x;
         yB1Q_ = yB;
-        yBoutPrevQ_ = sat24 (mulSplit15x2 (yB, gCutSplit_.hi, gCutSplit_.lo));
+        yBoutPrevQ_ = sat24 (mulQ14Rtz (yB, gCutQ15_));
         return out;
     }
 
@@ -119,26 +124,27 @@ public:
         }
         if (i >= n)
             return;
+        auto mulQ14Rtz = [] (Q23 v, std::int32_t q14) noexcept -> Q23
+        {
+            const std::int64_t p = static_cast<std::int64_t> (v) * q14;
+            return static_cast<Q23> (p >= 0 ? (p >> 14) : -((-p) >> 14));
+        };
         Q23 xB1 = xB1Q_, yB1 = yB1Q_, yBoutPrev = yBoutPrevQ_, xT1 = xT1Q_, yT1 = yT1Q_;
-        const std::int32_t nbHi = negBBSplit_.hi, nbLo = negBBSplit_.lo;
-        const std::int32_t abHi = aBSplit_.hi, abLo = aBSplit_.lo;
-        const std::int32_t ntHi = negBTSplit_.hi, ntLo = negBTSplit_.lo;
-        const std::int32_t atHi = aTSplit_.hi, atLo = aTSplit_.lo;
-        const std::int32_t gcHi = gCutSplit_.hi, gcLo = gCutSplit_.lo;
-        const std::int32_t gbHi = gBoostSplit_.hi, gbLo = gBoostSplit_.lo;
+        const std::int32_t nb = negBBQ15_, ab = aBQ15_, nt = negBTQ15_, at = aTQ15_;
+        const std::int32_t gc = gCutQ15_, gb = gBoostQ15_;
 
         for (; i < n; ++i)
         {
             const Q23 x = buf[i];
-            const Q23 yT = sat24 (yBoutPrev + mulSplit15 (xT1, ntHi, ntLo) + mulSplit15 (yT1, atHi, atLo));
+            const Q23 yT = sat24 (yBoutPrev + mulQ15Rtz (xT1, nt) + mulQ15Rtz (yT1, at));
             xT1 = yBoutPrev;
             yT1 = yT;
-            buf[i] = sat24 (mulSplit15x2 (yT, gbHi, gbLo));
+            buf[i] = sat24 (mulQ14Rtz (yT, gb));
 
-            const Q23 yB = sat24 (x + mulSplit15 (xB1, nbHi, nbLo) + mulSplit15 (yB1, abHi, abLo));
+            const Q23 yB = sat24 (x + mulQ15Rtz (xB1, nb) + mulQ15Rtz (yB1, ab));
             xB1 = x;
             yB1 = yB;
-            yBoutPrev = sat24 (mulSplit15x2 (yB, gcHi, gcLo));
+            yBoutPrev = sat24 (mulQ14Rtz (yB, gc));
         }
 
         xB1Q_ = xB1;
@@ -169,12 +175,12 @@ public:
 private:
     void updateSplits() noexcept
     {
-        negBBSplit_ = splitCoeff15 (negBB_);
-        aBSplit_ = splitCoeff15 (aBQ23_);
-        negBTSplit_ = splitCoeff15 (negBT_);
-        aTSplit_ = splitCoeff15 (aTQ23_);
-        gCutSplit_ = splitCoeff15 (gCutQ23_);
-        gBoostSplit_ = splitCoeff15 (gBoostQ23_);
+        negBBQ15_ = negBB_ >> 8;
+        aBQ15_ = aBQ23_ >> 8;
+        negBTQ15_ = negBT_ >> 8;
+        aTQ15_ = aTQ23_ >> 8;
+        gCutQ15_ = gCutQ23_ >> 8;
+        gBoostQ15_ = gBoostQ23_ >> 8;
     }
 
     void stepCoeffs() noexcept
@@ -202,9 +208,9 @@ private:
     Q23 aTQ23_ { 30589 * 256 }, aTTarget_ { 30589 * 256 };
     Q23 gCutQ23_ { 16384 * 256 }, gCutTarget_ { 16384 * 256 };
     Q23 gBoostQ23_ { 4096 * 256 }, gBoostTarget_ { 4096 * 256 };
-    Coeff15 negBBSplit_ { splitTable15 (-31743) }, aBSplit_ { splitTable15 (31743) };
-    Coeff15 negBTSplit_ { splitTable15 (-30589) }, aTSplit_ { splitTable15 (30589) };
-    Coeff15 gCutSplit_ { splitTable15 (16384) }, gBoostSplit_ { splitTable15 (4096) };
+    std::int32_t negBBQ15_ { -31743 }, aBQ15_ { 31743 };
+    std::int32_t negBTQ15_ { -30589 }, aTQ15_ { 30589 };
+    std::int32_t gCutQ15_ { 16384 }, gBoostQ15_ { 4096 };
     Q23 xB1Q_ { 0 }, yB1Q_ { 0 }, yBoutPrevQ_ { 0 }, xT1Q_ { 0 }, yT1Q_ { 0 };
     bool moving_ { false }, fresh_ { true };
 };
@@ -219,11 +225,15 @@ public:
         reset();
     }
 
+    [[nodiscard]] bool isPrepared() const noexcept { return ! buf_.empty(); }
+    void ensurePrepared() { if (buf_.empty()) prepare(); }
+
     void reset() noexcept
     {
         std::fill (buf_.begin(), buf_.end(), std::uint16_t { 0 });
         write_ = 0;
-        lp_ = dc_ = 0;
+        lp_ = 0;
+        dcAcc_ = 0;
         snap();
     }
 
@@ -311,8 +321,7 @@ public:
 
         const Q23 sIn = sat24 (mul8 (x, 96, 7) + mulSplit15 (tap1, fbSplit_.hi, fbSplit_.lo));
         lp_ = sat24 (mul8 (sIn, lpfOneMinusK8_, 7) + mul8 (lp_, lpfK8_, 7));
-        const Q23 hp = sat24 (mulImmediate15 (lp_, 127, 96, 7) + dc_);
-        dc_ = sat24 (dc_ + mulImmediate15 (hp, -1, 64, 7));
+        const Q23 hp = stepDcBlock256 (mulImmediate15 (lp_, 127, 96, 7), dcAcc_);
         buf_[static_cast<std::size_t> (write_)] = packDelay16 (hp);
         write_ = (write_ + 1) & mask;
 
@@ -396,7 +405,8 @@ private:
         int write = write_;
         const std::int64_t d1Q16 = d1Q16_;
         const Coeff15 fbSplit = fbSplit_, lvlSplit = lvlSplit_;
-        Q23 lp = lp_, dc = dc_;
+        Q23 lp = lp_;
+        std::int64_t dcAcc = dcAcc_;
         const std::int32_t lpfK8 = lpfK8_, lpfOmK8 = lpfOneMinusK8_;
         const int route = type_ == DelayType::PanLR ? 0
                         : (type_ == DelayType::PanRL || type_ == DelayType::PanShort) ? 1 : 2;
@@ -418,8 +428,7 @@ private:
                 const Q23 x = kStereo ? static_cast<Q23> ((static_cast<std::int64_t> (dl) + dr) >> 1) : dl;
                 const Q23 sIn = sat24 (mul8 (x, 96, 7) + mulSplit15 (tap1, fbSplit.hi, fbSplit.lo));
                 lp = sat24 (mul8 (sIn, lpfOmK8, 7) + mul8 (lp, lpfK8, 7));
-                const Q23 hp = sat24 (mulImmediate15 (lp, 127, 96, 7) + dc);
-                dc = sat24 (dc + mulImmediate15 (hp, -1, 64, 7));
+                const Q23 hp = stepDcBlock256 (mulImmediate15 (lp, 127, 96, 7), dcAcc);
                 bufPtr[static_cast<std::size_t> (write)] = packDelay16 (hp);
                 write = (write + 1) & mask;
 
@@ -453,7 +462,7 @@ private:
 
         write_ = write;
         lp_ = lp;
-        dc_ = dc;
+        dcAcc_ = dcAcc;
     }
 
     static TRANCERA_FORCE_INLINE Q23 readFixedQ23At (const std::uint16_t* buf, int write, std::int32_t whole, std::int32_t frac) noexcept
@@ -513,7 +522,7 @@ private:
                        || gR1_ != gR1Target_ || gR2_ != gR2Target_;
     }
 
-    static constexpr int size = 1 << 18, mask = size - 1;
+    static constexpr int size = 1 << 19, mask = size - 1;
     std::vector<std::uint16_t> buf_;
     int write_ { 0 };
     DelayType type_ { DelayType::PanLR };
@@ -526,7 +535,8 @@ private:
     Coeff15 gL1Split_ {}, gL2Split_ { splitCoeff15 (kQ23Max) };
     Coeff15 gR1Split_ { splitCoeff15 (kQ23Max) }, gR2Split_ {};
     std::int32_t lpfK8_ { 103 }, lpfOneMinusK8_ { 25 };
-    Q23 lp_ { 0 }, dc_ { 0 };
+    Q23 lp_ { 0 };
+    std::int64_t dcAcc_ { 0 };
     bool fbMoving_ { false }, lvlMoving_ { false }, routeMoving_ { false };
 };
 
@@ -534,13 +544,16 @@ private:
 class Chorus
 {
 public:
+    void setMonoOutput (bool mono) noexcept { monoOutput_ = mono; }
+
     void reset() noexcept
     {
         buf_.fill (0u);
         write_ = 0;
         phase_ = 0;
-        lpIn_ = fbLp_ = dc_ = wetL_ = wetR_ = 0;
-        distHpL_ = distHpR_ = distLpL_ = distLpR_ = distDcL_ = distDcR_ = 0.0;
+        lpIn_ = fbLp_ = wetL_ = wetR_ = 0;
+        dcAcc_ = 0;
+        distHpL_ = distHpR_ = distLpL_ = distLpR_ = distDcL_ = distDcR_ = distPrevWL_ = distPrevWR_ = 0.0;
         pendingType_ = type_;
         typeFade_ = 256;
         fadeState_ = FadeState::Idle;
@@ -557,8 +570,9 @@ public:
         {
             type_ = pendingType_ = type;
             phase_ = 0;
-            lpIn_ = fbLp_ = dc_ = wetL_ = wetR_ = 0;
-            distHpL_ = distHpR_ = distLpL_ = distLpR_ = distDcL_ = distDcR_ = 0.0;
+            lpIn_ = fbLp_ = wetL_ = wetR_ = 0;
+            dcAcc_ = 0;
+            distHpL_ = distHpR_ = distLpL_ = distLpR_ = distDcL_ = distDcR_ = distPrevWL_ = distPrevWR_ = 0.0;
             typeFade_ = 256;
             fadeState_ = FadeState::Idle;
             fresh_ = false;
@@ -567,12 +581,13 @@ public:
         {
             if (lvl_ == 0 && lvlTarget_ == 0 && distLvl_ == 0 && distLvlTarget_ == 0 && wetL_ == 0 && wetR_ == 0)
             {
-                if (type_ == ChorusType::Distortion && type != ChorusType::Distortion)
+                if (type != type_)
                     buf_.fill (0u);
                 type_ = pendingType_ = type;
                 phase_ = 0;
-                lpIn_ = fbLp_ = dc_ = 0;
-                distHpL_ = distHpR_ = distLpL_ = distLpR_ = distDcL_ = distDcR_ = 0.0;
+                lpIn_ = fbLp_ = 0;
+                dcAcc_ = 0;
+                distHpL_ = distHpR_ = distLpL_ = distLpR_ = distDcL_ = distDcR_ = distPrevWL_ = distPrevWR_ = 0.0;
                 typeFade_ = 256;
                 fadeState_ = FadeState::Idle;
             }
@@ -591,7 +606,7 @@ public:
 
     void snap() noexcept
     {
-        if (type_ != pendingType_ && (type_ == ChorusType::Distortion || pendingType_ == ChorusType::Distortion))
+        if (type_ != pendingType_)
             buf_.fill (0u);
         type_ = pendingType_;
         typeFade_ = 256;
@@ -618,12 +633,13 @@ public:
                 --typeFade_;
             if (typeFade_ <= 0)
             {
-                if (type_ != pendingType_ && (type_ == ChorusType::Distortion || pendingType_ == ChorusType::Distortion))
+                if (type_ != pendingType_)
                     buf_.fill (0u);
                 type_ = pendingType_;
                 phase_ = 0;
-                lpIn_ = fbLp_ = dc_ = wetL_ = wetR_ = 0;
-                distHpL_ = distHpR_ = distLpL_ = distLpR_ = distDcL_ = distDcR_ = 0.0;
+                lpIn_ = fbLp_ = wetL_ = wetR_ = 0;
+                dcAcc_ = 0;
+                distHpL_ = distHpR_ = distLpL_ = distLpR_ = distDcL_ = distDcR_ = distPrevWL_ = distPrevWR_ = 0.0;
                 typeFade_ = 0;
                 fadeState_ = FadeState::FadeIn;
             }
@@ -641,16 +657,15 @@ public:
 
         if (type_ == ChorusType::Distortion)
         {
-            const Q23 dL = processDistortionChannel (dry.l, distHpL_, distLpL_, distDcL_);
-            const Q23 dR = processDistortionChannel (dry.r, distHpR_, distLpR_, distDcR_);
-            const Q23 wL = fadeState_ == FadeState::Idle
-                               ? dL
-                               : static_cast<Q23> ((static_cast<std::int64_t> (dL) * typeFade_) >> 8);
-            const Q23 wR = fadeState_ == FadeState::Idle
-                               ? dR
-                               : static_cast<Q23> ((static_cast<std::int64_t> (dR) * typeFade_) >> 8);
-            return { sat24 (mul8 (dry.l, 116, 7) + mul8 (wL, 116, 7)),
-                     sat24 (mul8 (dry.r, 116, 7) + mul8 (wR, 116, 7)) };
+            const Q23 dL = processDistortionChannel (dry.l, distHpL_, distLpL_, distDcL_, distPrevWL_);
+            const Q23 dR = processDistortionChannel (dry.r, distHpR_, distLpR_, distDcR_, distPrevWR_);
+            if (fadeState_ == FadeState::Idle)
+                return { sat24 (mul8 (dL, 116, 7)), sat24 (mul8 (dR, 116, 7)) };
+            const Q23 wL = static_cast<Q23> ((static_cast<std::int64_t> (dry.l) * (256 - typeFade_)
+                                              + static_cast<std::int64_t> (dL) * typeFade_) >> 8);
+            const Q23 wR = static_cast<Q23> ((static_cast<std::int64_t> (dry.r) * (256 - typeFade_)
+                                              + static_cast<std::int64_t> (dR) * typeFade_) >> 8);
+            return { sat24 (mul8 (wL, 116, 7)), sat24 (mul8 (wR, 116, 7)) };
         }
 
         const PresetQ23& p = preset (type_);
@@ -672,15 +687,14 @@ public:
         fbLp_ = sat24 (mulSplit15 (fbIn, p.oneMinusFbFlt.hi, p.oneMinusFbFlt.lo)
                        + mulSplit15 (fbLp_, p.fbFlt.hi, p.fbFlt.lo));
 
-        const Q23 toDelay = sat24 (mulImmediate15 (sat24 (hpIn + fbLp_), 127, 96, 7) + dc_);
-        dc_ = sat24 (dc_ + mulImmediate15 (toDelay, -1, 64, 7));
+        const Q23 toDelay = stepDcBlock256 (mulImmediate15 (sat24 (hpIn + fbLp_), 127, 96, 7), dcAcc_);
         buf_[static_cast<std::size_t> (write_)] = packDelay16 (toDelay);
         write_ = (write_ + 1) & mask;
 
         const Q23 tapL = mulSplit15 (tapLRaw, lvlSplit_.hi, lvlSplit_.lo);
         const Q23 tapR = mulSplit15 (tapRRaw, lvlSplit_.hi, lvlSplit_.lo);
-        const Q23 combL = sat24 (tapL + mul8 (tapR, -90, 7));
-        const Q23 combR = sat24 (tapR + mul8 (tapL, -90, 7));
+        const Q23 combL = monoOutput_ ? tapL : sat24 (tapL + mul8 (tapR, -90, 7));
+        const Q23 combR = monoOutput_ ? tapR : sat24 (tapR + mul8 (tapL, -90, 7));
         wetL_ = sat24 (mulSplit15 (combL, p.oneMinusOutFlt.hi, p.oneMinusOutFlt.lo)
                        + mulSplit15 (wetL_, p.outFlt.hi, p.outFlt.lo));
         wetR_ = sat24 (mulSplit15 (combR, p.oneMinusOutFlt.hi, p.oneMinusOutFlt.lo)
@@ -723,24 +737,27 @@ public:
             double hpL = distHpL_, hpR = distHpR_;
             double lpL = distLpL_, lpR = distLpR_;
             double dcL = distDcL_, dcR = distDcR_;
+            double prevWL = distPrevWL_, prevWR = distPrevWR_;
             for (; i < n; ++i)
             {
-                const Q23 dryL = bufL[i], dryR = bufR[i];
-                const Q23 wL = processDistortionChannel (dryL, hpL, lpL, dcL);
-                const Q23 wR = processDistortionChannel (dryR, hpR, lpR, dcR);
-                bufL[i] = sat24 (mul8 (dryL, 116, 7) + mul8 (wL, 116, 7));
-                bufR[i] = sat24 (mul8 (dryR, 116, 7) + mul8 (wR, 116, 7));
+                const Q23 dL = processDistortionChannel (bufL[i], hpL, lpL, dcL, prevWL);
+                const Q23 dR = processDistortionChannel (bufR[i], hpR, lpR, dcR, prevWR);
+                bufL[i] = sat24 (mul8 (dL, 116, 7));
+                bufR[i] = sat24 (mul8 (dR, 116, 7));
             }
             distHpL_ = hpL; distHpR_ = hpR;
             distLpL_ = lpL; distLpR_ = lpR;
             distDcL_ = dcL; distDcR_ = dcR;
+            distPrevWL_ = prevWL; distPrevWR_ = prevWR;
             return;
         }
 
         const PresetQ23& p = preset (type_);
         int write = write_;
-        Q23 phase = phase_, lpIn = lpIn_, fbLp = fbLp_, dc = dc_, wetL = wetL_, wetR = wetR_;
+        Q23 phase = phase_, lpIn = lpIn_, fbLp = fbLp_, wetL = wetL_, wetR = wetR_;
+        std::int64_t dcAcc = dcAcc_;
         const Coeff15 lvlSplit = lvlSplit_;
+        const bool mono = monoOutput_;
         std::uint16_t* const bufPtr = buf_.data();
 
         for (; i < n; ++i)
@@ -764,15 +781,14 @@ public:
             fbLp = sat24 (mulSplit15 (fbIn, p.oneMinusFbFlt.hi, p.oneMinusFbFlt.lo)
                           + mulSplit15 (fbLp, p.fbFlt.hi, p.fbFlt.lo));
 
-            const Q23 toDelay = sat24 (mulImmediate15 (sat24 (hpIn + fbLp), 127, 96, 7) + dc);
-            dc = sat24 (dc + mulImmediate15 (toDelay, -1, 64, 7));
+            const Q23 toDelay = stepDcBlock256 (mulImmediate15 (sat24 (hpIn + fbLp), 127, 96, 7), dcAcc);
             bufPtr[static_cast<std::size_t> (write)] = packDelay16 (toDelay);
             write = (write + 1) & mask;
 
             const Q23 tapL = mulSplit15 (tapLRaw, lvlSplit.hi, lvlSplit.lo);
             const Q23 tapR = mulSplit15 (tapRRaw, lvlSplit.hi, lvlSplit.lo);
-            const Q23 combL = sat24 (tapL + mul8 (tapR, -90, 7));
-            const Q23 combR = sat24 (tapR + mul8 (tapL, -90, 7));
+            const Q23 combL = mono ? tapL : sat24 (tapL + mul8 (tapR, -90, 7));
+            const Q23 combR = mono ? tapR : sat24 (tapR + mul8 (tapL, -90, 7));
             wetL = sat24 (mulSplit15 (combL, p.oneMinusOutFlt.hi, p.oneMinusOutFlt.lo)
                           + mulSplit15 (wetL, p.outFlt.hi, p.outFlt.lo));
             wetR = sat24 (mulSplit15 (combR, p.oneMinusOutFlt.hi, p.oneMinusOutFlt.lo)
@@ -783,7 +799,7 @@ public:
         }
 
         write_ = write; phase_ = phase;
-        lpIn_ = lpIn; fbLp_ = fbLp; dc_ = dc; wetL_ = wetL; wetR_ = wetR;
+        lpIn_ = lpIn; fbLp_ = fbLp; dcAcc_ = dcAcc; wetL_ = wetL; wetR_ = wetR;
     }
 
     Stereo process (double monoDry) noexcept { return processMix ({ monoDry, monoDry }); }
@@ -839,27 +855,39 @@ private:
         return table[idx];
     }
 
-    TRANCERA_FORCE_INLINE Q23 processDistortionChannel (Q23 xQ23, double& hp, double& lp, double& dc) const noexcept
+    static double logCosh (double x) noexcept
+    {
+        const double ax = fastAbs (x);
+        return ax + std::log1p (std::exp (-2.0 * ax)) - 0.6931471805599453;
+    }
+
+    TRANCERA_FORCE_INLINE Q23 processDistortionChannel (Q23 xQ23, double& hp, double& lp, double& dc, double& prevW) const noexcept
     {
         if (distLvl_ <= 0)
         {
-            hp = lp = dc = 0.0;
-            return 0;
+            hp = lp = dc = prevW = 0.0;
+            return xQ23;
         }
         const double x = fromQ23 (xQ23) * 12.0;
         hp += 0.01975 * (x - hp);
         if (fastAbs (hp) < 1e-24)
             hp = 0.0;
-        const double shaped = (x - hp) + 0.25 * hp;
 
         const double u = static_cast<double> (distLvl_) * (1.0 / static_cast<double> (kQ23One));
-        const double mix = u < 0.2 ? (u * 5.0) : 1.0;
+        const double hpMix = 1.0 - 0.75 * std::min (1.0, u * 1.4);
+        const double shaped = (x - hp) + hpMix * hp;
+        const double mix = 1.0 - (1.0 - u) * (1.0 - u);
         const double drive = 1.0 + u * (2.5 + 11.5 * u);
         const double w = shaped * drive;
-        const double driven = (w >= 0.0) ? (w * 1.12) : (w * 0.88);
         const double bias = 0.14 * u;
-        const double c0 = softClip (bias);
-        const double sat = softClip (driven + bias) - c0;
+        const double v = (w >= 0.0 ? w * 1.12 : w * 0.88) + bias;
+        const double vp = (prevW >= 0.0 ? prevW * 1.12 : prevW * 0.88) + bias;
+        const double dv = v - vp;
+        const double adaa = fastAbs (dv) < 1.0e-5
+                                ? std::tanh (0.5 * (v + vp))
+                                : (logCosh (v) - logCosh (vp)) / dv;
+        prevW = w;
+        const double sat = adaa - std::tanh (bias);
 
         const double makeup = 0.80 - 0.20 * u;
         lp += 0.54325 * (sat * makeup - lp);
@@ -871,8 +899,8 @@ private:
 
         const double wetCh = (lp - dc) * (1.0 / 12.0);
         const double dryCh = fromQ23 (xQ23);
-        const double delta = mix * (wetCh - dryCh);
-        const double scaled = std::clamp (delta, -1.0, 1.0) * static_cast<double> (kQ23Max);
+        const double outCh = dryCh + mix * (wetCh - dryCh);
+        const double scaled = std::clamp (outCh, -1.0, 1.0) * static_cast<double> (kQ23Max);
         return sat24 (static_cast<std::int32_t> (scaled + (scaled >= 0.0 ? 0.5 : -0.5)));
     }
 
@@ -901,8 +929,10 @@ private:
     FadeState fadeState_ { FadeState::Idle };
     Q23 lvl_ { 0 }, lvlTarget_ { 0 }, distLvl_ { 0 }, distLvlTarget_ { 0 }, phase_ { 0 };
     Coeff15 lvlSplit_ {};
-    Q23 lpIn_ { 0 }, fbLp_ { 0 }, dc_ { 0 }, wetL_ { 0 }, wetR_ { 0 };
-    double distHpL_ { 0.0 }, distHpR_ { 0.0 }, distLpL_ { 0.0 }, distLpR_ { 0.0 }, distDcL_ { 0.0 }, distDcR_ { 0.0 };
-    bool lvlMoving_ { false }, fresh_ { true };
+    Q23 lpIn_ { 0 }, fbLp_ { 0 }, wetL_ { 0 }, wetR_ { 0 };
+    std::int64_t dcAcc_ { 0 };
+    double distHpL_ { 0.0 }, distHpR_ { 0.0 }, distLpL_ { 0.0 }, distLpR_ { 0.0 };
+    double distDcL_ { 0.0 }, distDcR_ { 0.0 }, distPrevWL_ { 0.0 }, distPrevWR_ { 0.0 };
+    bool lvlMoving_ { false }, fresh_ { true }, monoOutput_ { false };
 };
 } // namespace trancera

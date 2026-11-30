@@ -1508,8 +1508,8 @@ void fixedPointAndMatrix()
                 mean += y;
         }
         mean /= 44100.0;
-        check (mean < 0.0 && mean > -0.002,
-               "oscillator negative-MAC DC blocker settles to small negative equilibrium");
+        check (std::abs (mean) < 5.0e-5,
+               "oscillator zero-bias DC blocker settles near exact zero");
 
         Delay d;
         d.prepare();
@@ -3344,13 +3344,182 @@ void modulationOutputs()
            "envelope modulation outputs return to 0.0 after note release");
 }
 
+void commercialQuality()
+{
+    check (mapping::pitchLfoDepth[63] == -1, "pitchLfoDepth[-1] table symmetry is -1");
+
+    // SuperSaw high-pitch Stage-2 HPF remains bounded below Jury limit.
+    {
+        SuperSaw ss;
+        Random rng (42u);
+        ss.trigger (rng);
+        ss.configure (20000.0, 1.0, 1.0);
+        bool ok = true;
+        for (int i = 0; i < 4096; ++i)
+        {
+            const Q23 y = ss.processQ23();
+            ok = ok && y >= -kQ23Max - 1 && y <= kQ23Max;
+        }
+        check (ok, "SuperSaw high-frequency Stage-2 HPF stays finite and bounded");
+    }
+
+    // ToneControl full-Q15 eliminates DC limit cycle when fed zeros after impulse.
+    {
+        ToneControl tc;
+        tc.reset();
+        tc.configure (63, 63);
+        tc.snap();
+        (void) tc.processSaturatingQ23 (toQ23 (0.5));
+        for (int i = 0; i < 40000; ++i)
+            (void) tc.processSaturatingQ23 (0);
+        const double settled = std::abs (fromQ23 (tc.processSaturatingQ23 (0)));
+        check (settled < 2.0e-5, "ToneControl full-Q15 settles below -94 dBFS with zero input");
+    }
+
+    // Chorus switches clear stale state cleanly and MonoOutput avoids cross-subtraction comb collapse.
+    {
+        Chorus ch;
+        ch.reset();
+        ch.configure (ChorusType::FlangerSlow, 127);
+        ch.snap();
+        for (int i = 0; i < 200; ++i)
+            (void) ch.processMixQ23 ({ toQ23 (0.5), toQ23 (0.5) });
+        ch.configure (ChorusType::SuperSlow, 127);
+        for (int i = 0; i < 300; ++i)
+            (void) ch.processMixQ23 ({ 0, 0 });
+        const StereoQ23 settledZero = ch.processMixQ23 ({ 0, 0 });
+        check (settledZero.l == 0 && settledZero.r == 0,
+               "Chorus type switch clears delay line cleanly after fade-out");
+
+        Chorus chSt, chMo;
+        chSt.reset();
+        chMo.reset();
+        chMo.setMonoOutput (true);
+        chSt.configure (ChorusType::SuperSlow, 127);
+        chMo.configure (ChorusType::SuperSlow, 127);
+        chSt.snap();
+        chMo.snap();
+        double wetSt2 = 0.0, wetMo2 = 0.0;
+        for (int i = 0; i < 16000; ++i)
+        {
+            const double s = 0.35 * std::sin (i * (2.0 * 3.14159265358979323846 * 440.0 / 88200.0));
+            const Q23 q = toQ23 (s);
+            const StereoQ23 ys = chSt.processMixQ23 ({ q, q });
+            const StereoQ23 ym = chMo.processMixQ23 ({ q, q });
+            if (i >= 4000)
+            {
+                const double dryScaled = fromQ23 (mul8 (q, 116, 7));
+                const double ws = 0.5 * (fromQ23 (ys.l) + fromQ23 (ys.r)) - dryScaled;
+                const double wm = 0.5 * (fromQ23 (ym.l) + fromQ23 (ym.r)) - dryScaled;
+                wetSt2 += ws * ws;
+                wetMo2 += wm * wm;
+            }
+        }
+        check (db (wetMo2 / std::max (wetSt2, 1.0e-18)) * 0.5 > 4.0,
+               "Chorus monoOutput preserves > +4 dB more mono-summed wet energy than stereo cross-sub");
+    }
+
+    // Resampler supports 176.4 kHz (1:2) and renders clean output after FIR latency warmup.
+    {
+        Resampler r176;
+        r176.prepare (176400.0);
+        std::array<float, 256> oL {}, oR {};
+        std::array<Stereo, 128> ticks {};
+        for (int i = 0; i < 128; ++i)
+            ticks[static_cast<std::size_t> (i)] = { 0.5 * std::sin (i * 0.3), -0.5 * std::sin (i * 0.3) };
+        r176.processBlockFromTicks (ticks.data(), oL.data(), oR.data(), 256, 1.0);
+        double maxAbs = 0.0;
+        for (int i = 160; i < 256; ++i)
+            maxAbs = std::max (maxAbs, static_cast<double> (std::abs (oL[static_cast<std::size_t> (i)])));
+        check (maxAbs > 0.3 && maxAbs < 0.7, "176.4 kHz resampler renders clean audio");
+    }
+
+    // Engine fast release, smooth mode switch, smooth volume, transport Arp Hold release, ContinuousMod, and LFO CV smoothness.
+    {
+        Engine e;
+        e.prepare (48000.0, 99u, true);
+        e.setDacEnabled (false);
+        e.setOutputNode (OutputNode::Digital);
+        Patch p;
+        p.osc1 = { Wave1::SuperSaw, 40, 80 };
+        p.filter = { FilterType::LowPass, true, 70, 30, 0, 0, 0, { 0, 40, 127, 0 } };
+        p.amp = { 0, 0, 127, 0 };
+        p.lfo1 = { LfoWave::Triangle, 70, 0, false, false };
+        p.lfo2 = { 70, 0, 0, 0 };
+        p.arp = { true, ArpMode::Up, 1, 5, 100, true };
+        e.setPatch (Part::Upper, p);
+
+        // Smooth LFO CV outputs across consecutive 64-frame host blocks (< 10 ms).
+        std::array<float, 64> l {}, r {};
+        e.render (l.data(), r.data(), 64);
+        const double l1a = e.lfo1Output();
+        const double l2a = e.lfo2Output();
+        e.render (l.data(), r.data(), 64);
+        const double l1b = e.lfo1Output();
+        const double l2b = e.lfo2Output();
+        check (l1a != l1b && l2a != l2b, "lfo1Output and lfo2Output interpolate smoothly at 64-frame cadence");
+
+        // Transport stop releases Arp Hold latched notes cleanly.
+        e.setTransport (true, 0.0);
+        e.noteOn (60, 100);
+        e.render (l.data(), r.data(), 64);
+        e.noteOff (60);
+        for (int b = 0; b < 5; ++b)
+            e.render (l.data(), r.data(), 64);
+        check (e.activeVoices() > 0, "Arp Hold latches released chord during playback");
+        e.setTransport (false, 1.0);
+        for (int b = 0; b < 30; ++b)
+            e.render (l.data(), r.data(), 64);
+        check (e.activeVoices() == 0, "Transport stop unlatches Arp Hold notes cleanly");
+
+        // ContinuousMod ramps filter & level without zipping, and mode switch + volume change crossfade cleanly.
+        p.arp.on = false;
+        e.setPatch (Part::Upper, p);
+        e.noteOn (60, 127);
+        for (int b = 0; b < 30; ++b)
+            e.render (l.data(), r.data(), 64);
+
+        ContinuousMod cm {};
+        cm.cutoff = 0.25;
+        cm.level = 0.25;
+        cm.levelActive = true;
+        e.setContinuousMod (cm);
+        double maxDiff = 0.0;
+        float prevSample = l[63];
+        for (int b = 0; b < 10; ++b)
+        {
+            e.render (l.data(), r.data(), 64);
+            for (int i = 0; i < 64; ++i)
+            {
+                maxDiff = std::max (maxDiff, static_cast<double> (std::abs (l[static_cast<std::size_t> (i)] - prevSample)));
+                prevSample = l[static_cast<std::size_t> (i)];
+            }
+        }
+        check (maxDiff < 0.25, "ContinuousMod ramps filter and level without zipper impulses");
+
+        e.setVolume (0.2);
+        e.setMode (KeyMode::Dual);
+        double maxSwitchStep = 0.0;
+        for (int b = 0; b < 20; ++b)
+        {
+            e.render (l.data(), r.data(), 64);
+            for (int i = 0; i < 64; ++i)
+            {
+                maxSwitchStep = std::max (maxSwitchStep, static_cast<double> (std::abs (l[static_cast<std::size_t> (i)] - prevSample)));
+                prevSample = l[static_cast<std::size_t> (i)];
+            }
+        }
+        check (maxSwitchStep < 0.25, "Volume change and Single/Dual switch fade smoothly without pop");
+    }
+}
+
 int main (int argc, char** argv)
 {
     const std::pair<const char*, std::function<void()>> suites[] {
         { "SuperSaw", superSaw }, { "HardwareRecording", hardwareRecording }, { "MeasuredLaws", measuredLaws }, { "Filter", filter }, { "Circuit", circuit },
         { "Engine", engine }, { "Feedback", feedback }, { "Effects", effects }, { "Stability", stability }, { "Timing", timing }, { "Modulation", modulation }, { "ToneControl", toneControl }, { "SustainLaw", sustainLaw }, { "KeyFollowShift", keyFollowShift }, { "XmodDestination", xmodDestination }, { "EffectLevels", effectLevels }, { "Controls", controls },
         { "TriangleShape", triangleShape }, { "MultiFxTypes", multiFxTypes }, { "EnvelopeSmoother", envelopeSmoother }, { "ToneSaturation", toneSaturation }, { "Osc2AndSync", osc2AndSync }, { "ControlAccuracy", controlAccuracy }, { "AnalogColor", analogColor },
-        { "FixedPointAndMatrix", fixedPointAndMatrix }, { "AutomationGlitch", automationGlitch }, { "UnisonAndArp", unisonAndArp }, { "Tier1Features", tier1Features }, { "DacBypass", dacBypass }, { "SysEx", sysexCodec }, { "ModulationOutputs", modulationOutputs } };
+        { "FixedPointAndMatrix", fixedPointAndMatrix }, { "AutomationGlitch", automationGlitch }, { "UnisonAndArp", unisonAndArp }, { "Tier1Features", tier1Features }, { "DacBypass", dacBypass }, { "SysEx", sysexCodec }, { "ModulationOutputs", modulationOutputs }, { "CommercialQuality", commercialQuality } };
     for (const auto& [name, run] : suites)
         if (argc < 2 || std::string (argv[1]) == name)
             run();

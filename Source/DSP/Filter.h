@@ -23,6 +23,7 @@ public:
         fresh_ = true;
         lowD_ = { 0.0, 0.0 };
         bandD_ = { 0.0, 0.0 };
+        stage1PrevD_ = 0.0;
         freshD_ = true;
     }
 
@@ -50,8 +51,8 @@ public:
     void configureQ23 (Q23 fTarget, Q23 qHalfTarget, Q23 comp12, FilterType type, bool steep,
                        Q23 fSmoothAlpha = 1 << 14, Q23 qSmoothAlpha = 1 << 14) noexcept
     {
-        fAlpha_ = splitCoeff15 (std::clamp (fSmoothAlpha, 1, kQ23Max));
-        qAlpha_ = splitCoeff15 (std::clamp (qSmoothAlpha, 1, kQ23Max));
+        fAlphaQ15_ = std::max<std::int32_t> (1, std::clamp (fSmoothAlpha, 1, kQ23Max) >> 8);
+        qAlphaQ15_ = std::max<std::int32_t> (1, std::clamp (qSmoothAlpha, 1, kQ23Max) >> 8);
         fTarget_ = std::clamp (fTarget, 8192, kQ23Max);
         qHalfTarget_ = std::clamp (qHalfTarget, 0, kQ23One >> 1);
         comp12Target_ = std::clamp (comp12, 0, kQ23One);
@@ -62,9 +63,9 @@ public:
             f_ = fTarget_;
             qHalf_ = qHalfTarget_;
             comp12_ = comp12Target_;
-            fc_ = splitCoeff15 (f_);
-            qc_ = splitCoeff15 (qHalf_);
-            comp12Split_ = splitCoeff15 (comp12_);
+            fQ15_ = f_ >> 8;
+            qQ15_ = qHalf_ >> 8;
+            comp12Q15_ = comp12_ >> 8;
             oldLow1_ = oldBand1_ = oldStage1Prev_ = 0;
             modeFade_ = 0;
             fMoving_ = qMoving_ = compMoving_ = false;
@@ -110,40 +111,26 @@ public:
     {
         if (fMoving_)
         {
-            const Q23 nextF = sat24 (f_ + mulSplit15 (sat24 (fTarget_ - f_), fAlpha_.hi, fAlpha_.lo));
-            if (nextF == f_)
-                fMoving_ = false;
-            else
-            {
-                f_ = nextF;
-                fc_ = splitCoeff15 (f_);
-            }
+            f_ = stepTowardsQ15 (f_, fTarget_, fAlphaQ15_, 8192, kQ23Max);
+            fQ15_ = f_ >> 8;
+            fMoving_ = f_ != fTarget_;
         }
         if (qMoving_)
         {
-            const Q23 nextQ = sat24 (qHalf_ + mulSplit15 (sat24 (qHalfTarget_ - qHalf_), qAlpha_.hi, qAlpha_.lo));
-            if (nextQ == qHalf_)
-                qMoving_ = false;
-            else
-            {
-                qHalf_ = nextQ;
-                qc_ = splitCoeff15 (qHalf_);
-            }
+            qHalf_ = stepTowardsQ15 (qHalf_, qHalfTarget_, qAlphaQ15_, 0, kQ23One >> 1);
+            qQ15_ = qHalf_ >> 8;
+            qMoving_ = qHalf_ != qHalfTarget_;
         }
         if (compMoving_)
         {
-            const std::int32_t diff = comp12Target_ - comp12_;
-            std::int32_t step = mulSplit15 (diff, qAlpha_.hi, qAlpha_.lo);
-            if (step == 0 && diff != 0)
-                step = diff > 0 ? 1 : -1;
-            comp12_ = std::clamp (comp12_ + step, 0, kQ23One);
-            comp12Split_ = splitCoeff15 (comp12_);
+            comp12_ = stepTowardsQ15 (comp12_, comp12Target_, qAlphaQ15_, 0, kQ23One);
+            comp12Q15_ = comp12_ >> 8;
             compMoving_ = comp12_ != comp12Target_;
         }
 
-        low_[0] = sat24 (low_[0] + mulSplit15 (band_[0], fc_.hi, fc_.lo));
-        const Q23 h0 = sat24 (x - sat24 (low_[0] + mulSplit15x2 (band_[0], qc_.hi, qc_.lo)));
-        band_[0] = sat24 (band_[0] + mulSplit15 (h0, fc_.hi, fc_.lo));
+        low_[0] = sat24 (low_[0] + mulQ15 (band_[0], fQ15_));
+        const Q23 h0 = sat24 (x - sat24 (low_[0] + mulQ15x2 (band_[0], qQ15_)));
+        band_[0] = sat24 (band_[0] + mulQ15 (h0, fQ15_));
 
         if (modeFade_ > 0)
         {
@@ -155,17 +142,17 @@ public:
             {
                 const Q23 s2In = prev1;
                 prev1 = in1;
-                l1 = sat24 (l1 + mulSplit15 (b1, fc_.hi, fc_.lo));
-                const Q23 h1 = sat24 (mulSplit15x2 (s2In, qc_.hi, qc_.lo) - sat24 (l1 + mulSplit15x2 (b1, qc_.hi, qc_.lo)));
-                b1 = sat24 (b1 + mulSplit15 (h1, fc_.hi, fc_.lo));
+                l1 = sat24 (l1 + mulQ15 (b1, fQ15_));
+                const Q23 h1 = sat24 (mulQ15x2 (s2In, qQ15_) - sat24 (l1 + mulQ15x2 (b1, qQ15_)));
+                b1 = sat24 (b1 + mulQ15 (h1, fQ15_));
                 return ft == FilterType::LowPass ? l1 : (ft == FilterType::BandPass ? b1 : h1);
             };
             const Q23 yOld1 = pick1 (prevType_);
             const Q23 yNew1 = pick1 (type_);
             const Q23 oldOut = prevSteep_ ? stepStage2 (yOld1, oldLow1_, oldBand1_, oldStage1Prev_, prevType_)
-                                          : sat24 (mulSplit15 (yOld1, comp12Split_.hi, comp12Split_.lo));
+                                          : sat24 (mulQ15 (yOld1, comp12Q15_));
             const Q23 newOut = steep_ ? stepStage2 (yNew1, low_[1], band_[1], stage1Prev_, type_)
-                                      : sat24 (mulSplit15 (yNew1, comp12Split_.hi, comp12Split_.lo));
+                                      : sat24 (mulQ15 (yNew1, comp12Q15_));
             const Q23 out = static_cast<Q23> ((static_cast<std::int64_t> (oldOut) * modeFade_
                                                + static_cast<std::int64_t> (newOut) * (256 - modeFade_)) >> 8);
             --modeFade_;
@@ -175,14 +162,14 @@ public:
         const Q23 y = type_ == FilterType::LowPass ? low_[0]
                     : type_ == FilterType::BandPass ? band_[0] : h0;
         if (! steep_)
-            return sat24 (mulSplit15 (y, comp12Split_.hi, comp12Split_.lo));
+            return sat24 (mulQ15 (y, comp12Q15_));
 
         // Second stage consumes Stage 1's latched output from the preceding sample.
         const Q23 stage2In = stage1Prev_;
         stage1Prev_ = y;
-        low_[1] = sat24 (low_[1] + mulSplit15 (band_[1], fc_.hi, fc_.lo));
-        const Q23 h1 = sat24 (mulSplit15x2 (stage2In, qc_.hi, qc_.lo) - sat24 (low_[1] + mulSplit15x2 (band_[1], qc_.hi, qc_.lo)));
-        band_[1] = sat24 (band_[1] + mulSplit15 (h1, fc_.hi, fc_.lo));
+        low_[1] = sat24 (low_[1] + mulQ15 (band_[1], fQ15_));
+        const Q23 h1 = sat24 (mulQ15x2 (stage2In, qQ15_) - sat24 (low_[1] + mulQ15x2 (band_[1], qQ15_)));
+        band_[1] = sat24 (band_[1] + mulQ15 (h1, fQ15_));
         return type_ == FilterType::LowPass ? low_[1]
              : type_ == FilterType::BandPass ? band_[1] : h1;
     }
@@ -255,68 +242,73 @@ public:
         if (! steep_)
             return sat (y * comp12D_);
 
+        const double s2In = stage1PrevD_;
+        stage1PrevD_ = y;
         lowD_[1] = sat (lowD_[1] + fD_ * bandD_[1]);
-        const double h1 = sat (2.0 * qHalfD_ * y - sat (lowD_[1] + 2.0 * qHalfD_ * bandD_[1]));
+        const double h1 = sat (2.0 * qHalfD_ * s2In - sat (lowD_[1] + 2.0 * qHalfD_ * bandD_[1]));
         bandD_[1] = sat (bandD_[1] + fD_ * h1);
         return type_ == FilterType::LowPass ? lowD_[1]
              : type_ == FilterType::BandPass ? bandD_[1] : h1;
     }
 
 private:
+    static TRANCERA_FORCE_INLINE Q23 stepTowardsQ15 (Q23 cur, Q23 target, std::int32_t alphaQ15, Q23 lo, Q23 hi) noexcept
+    {
+        const std::int32_t diff = target - cur;
+        if (diff == 0)
+            return cur;
+        std::int32_t step = mulQ15 (diff, alphaQ15);
+        if (step == 0)
+            step = diff > 0 ? 1 : -1;
+        return std::clamp (cur + step, lo, hi);
+    }
+
     template <bool Steep, FilterType Type>
     void runBlockImpl (Q23* buf, int n) noexcept
     {
         Q23 low0 = low_[0], band0 = band_[0], low1 = low_[1], band1 = band_[1], s1Prev = stage1Prev_;
-        Coeff15 fc = fc_, qc = qc_;
-        const Coeff15 comp = comp12Split_;
+        std::int32_t fQ15 = fQ15_, qQ15 = qQ15_;
+        const std::int32_t compQ15 = comp12Q15_;
         Q23 fCur = f_, qCur = qHalf_;
         bool fMob = fMoving_, qMob = qMoving_;
+        const Q23 fTgt = fTarget_, qTgt = qHalfTarget_;
+        const std::int32_t fAQ15 = fAlphaQ15_, qAQ15 = qAlphaQ15_;
 
         for (int i = 0; i < n; ++i)
         {
             if (fMob)
             {
-                const Q23 nextF = sat24 (fCur + mulSplit15 (sat24 (fTarget_ - fCur), fAlpha_.hi, fAlpha_.lo));
-                if (nextF == fCur)
-                    fMob = false;
-                else
-                {
-                    fCur = nextF;
-                    fc = splitCoeff15 (fCur);
-                }
+                fCur = stepTowardsQ15 (fCur, fTgt, fAQ15, 8192, kQ23Max);
+                fQ15 = fCur >> 8;
+                fMob = fCur != fTgt;
             }
             if (qMob)
             {
-                const Q23 nextQ = sat24 (qCur + mulSplit15 (sat24 (qHalfTarget_ - qCur), qAlpha_.hi, qAlpha_.lo));
-                if (nextQ == qCur)
-                    qMob = false;
-                else
-                {
-                    qCur = nextQ;
-                    qc = splitCoeff15 (qCur);
-                }
+                qCur = stepTowardsQ15 (qCur, qTgt, qAQ15, 0, kQ23One >> 1);
+                qQ15 = qCur >> 8;
+                qMob = qCur != qTgt;
             }
 
-            low0 = sat24 (low0 + mulSplit15 (band0, fc.hi, fc.lo));
-            const Q23 h0 = sat24 (buf[i] - sat24 (low0 + mulSplit15x2 (band0, qc.hi, qc.lo)));
-            band0 = sat24 (band0 + mulSplit15 (h0, fc.hi, fc.lo));
+            low0 = sat24 (low0 + mulQ15 (band0, fQ15));
+            const Q23 h0 = sat24 (buf[i] - sat24 (low0 + mulQ15x2 (band0, qQ15)));
+            band0 = sat24 (band0 + mulQ15 (h0, fQ15));
             const Q23 y = Type == FilterType::LowPass ? low0 : (Type == FilterType::BandPass ? band0 : h0);
             if constexpr (! Steep)
             {
-                buf[i] = sat24 (mulSplit15 (y, comp.hi, comp.lo));
+                buf[i] = sat24 (mulQ15 (y, compQ15));
             }
             else
             {
                 const Q23 stage2In = s1Prev;
                 s1Prev = y;
-                low1 = sat24 (low1 + mulSplit15 (band1, fc.hi, fc.lo));
-                const Q23 h1 = sat24 (mulSplit15x2 (stage2In, qc.hi, qc.lo) - sat24 (low1 + mulSplit15x2 (band1, qc.hi, qc.lo)));
-                band1 = sat24 (band1 + mulSplit15 (h1, fc.hi, fc.lo));
+                low1 = sat24 (low1 + mulQ15 (band1, fQ15));
+                const Q23 h1 = sat24 (mulQ15x2 (stage2In, qQ15) - sat24 (low1 + mulQ15x2 (band1, qQ15)));
+                band1 = sat24 (band1 + mulQ15 (h1, fQ15));
                 buf[i] = Type == FilterType::LowPass ? low1 : (Type == FilterType::BandPass ? band1 : h1);
             }
         }
         low_[0] = low0; band_[0] = band0; low_[1] = low1; band_[1] = band1; stage1Prev_ = s1Prev;
-        f_ = fCur; qHalf_ = qCur; fc_ = fc; qc_ = qc; fMoving_ = fMob; qMoving_ = qMob;
+        f_ = fCur; qHalf_ = qCur; fQ15_ = fQ15; qQ15_ = qQ15; fMoving_ = fMob; qMoving_ = qMob;
     }
 
     template <bool Steep, FilterType Type>
@@ -328,51 +320,42 @@ private:
         Int32x4 band1 = Int32x4::make (f[0]->band_[1], f[1]->band_[1], f[2]->band_[1], f[3]->band_[1]);
         Int32x4 s1Prev = Int32x4::make (f[0]->stage1Prev_, f[1]->stage1Prev_, f[2]->stage1Prev_, f[3]->stage1Prev_);
 
-        Int32x4 fcHi = Int32x4::make (f[0]->fc_.hi, f[1]->fc_.hi, f[2]->fc_.hi, f[3]->fc_.hi);
-        Int32x4 fcLo = Int32x4::make (f[0]->fc_.lo, f[1]->fc_.lo, f[2]->fc_.lo, f[3]->fc_.lo);
-        Int32x4 qcHi = Int32x4::make (f[0]->qc_.hi, f[1]->qc_.hi, f[2]->qc_.hi, f[3]->qc_.hi);
-        Int32x4 qcLo = Int32x4::make (f[0]->qc_.lo, f[1]->qc_.lo, f[2]->qc_.lo, f[3]->qc_.lo);
+        Int32x4 fQ15 = Int32x4::make (f[0]->fQ15_, f[1]->fQ15_, f[2]->fQ15_, f[3]->fQ15_);
+        Int32x4 qQ15 = Int32x4::make (f[0]->qQ15_, f[1]->qQ15_, f[2]->qQ15_, f[3]->qQ15_);
 
         const bool fAny = f[0]->fMoving_ || f[1]->fMoving_ || f[2]->fMoving_ || f[3]->fMoving_;
         const bool qAny = f[0]->qMoving_ || f[1]->qMoving_ || f[2]->qMoving_ || f[3]->qMoving_;
-        Int32x4 fCur = Int32x4::make (f[0]->f_, f[1]->f_, f[2]->f_, f[3]->f_);
-        Int32x4 qCur = Int32x4::make (f[0]->qHalf_, f[1]->qHalf_, f[2]->qHalf_, f[3]->qHalf_);
-        const Int32x4 fTgt = Int32x4::make (f[0]->fTarget_, f[1]->fTarget_, f[2]->fTarget_, f[3]->fTarget_);
-        const Int32x4 qTgt = Int32x4::make (f[0]->qHalfTarget_, f[1]->qHalfTarget_, f[2]->qHalfTarget_, f[3]->qHalfTarget_);
-        const Int32x4 fAHi = Int32x4::make (f[0]->fAlpha_.hi, f[1]->fAlpha_.hi, f[2]->fAlpha_.hi, f[3]->fAlpha_.hi);
-        const Int32x4 fALo = Int32x4::make (f[0]->fAlpha_.lo, f[1]->fAlpha_.lo, f[2]->fAlpha_.lo, f[3]->fAlpha_.lo);
-        const Int32x4 qAHi = Int32x4::make (f[0]->qAlpha_.hi, f[1]->qAlpha_.hi, f[2]->qAlpha_.hi, f[3]->qAlpha_.hi);
-        const Int32x4 qALo = Int32x4::make (f[0]->qAlpha_.lo, f[1]->qAlpha_.lo, f[2]->qAlpha_.lo, f[3]->qAlpha_.lo);
-        const Int32x4 mask7f = Int32x4::splat (0x7f);
-        Int32x4 prevF = fCur, prevQ = qCur;
+        std::array<Q23, 4> fCur { f[0]->f_, f[1]->f_, f[2]->f_, f[3]->f_ };
+        std::array<Q23, 4> qCur { f[0]->qHalf_, f[1]->qHalf_, f[2]->qHalf_, f[3]->qHalf_ };
+        const std::array<Q23, 4> fTgt { f[0]->fTarget_, f[1]->fTarget_, f[2]->fTarget_, f[3]->fTarget_ };
+        const std::array<Q23, 4> qTgt { f[0]->qHalfTarget_, f[1]->qHalfTarget_, f[2]->qHalfTarget_, f[3]->qHalfTarget_ };
 
         const bool compAny = ! Steep && (f[0]->compMoving_ || f[1]->compMoving_ || f[2]->compMoving_ || f[3]->compMoving_);
         std::array<Q23, 4> compCur { f[0]->comp12_, f[1]->comp12_, f[2]->comp12_, f[3]->comp12_ };
         const std::array<Q23, 4> compTgt { f[0]->comp12Target_, f[1]->comp12Target_, f[2]->comp12Target_, f[3]->comp12Target_ };
-        Int32x4 compHi = Int32x4::make (f[0]->comp12Split_.hi, f[1]->comp12Split_.hi, f[2]->comp12Split_.hi, f[3]->comp12Split_.hi);
-        Int32x4 compLo = Int32x4::make (f[0]->comp12Split_.lo, f[1]->comp12Split_.lo, f[2]->comp12Split_.lo, f[3]->comp12Split_.lo);
+        Int32x4 compQ15 = Int32x4::make (f[0]->comp12Q15_, f[1]->comp12Q15_, f[2]->comp12Q15_, f[3]->comp12Q15_);
 
         for (int i = 0; i < n; ++i)
         {
             if (fAny)
             {
-                prevF = fCur;
-                fCur = sat24x4 (fCur + mulSplit15x4 (sat24x4 (fTgt - fCur), fAHi, fALo));
-                fcHi = fCur >> 16;
-                fcLo = (fCur >> 9) & mask7f;
+                for (int k = 0; k < 4; ++k)
+                    if (fCur[static_cast<std::size_t> (k)] != fTgt[static_cast<std::size_t> (k)])
+                        fCur[static_cast<std::size_t> (k)] = stepTowardsQ15 (fCur[static_cast<std::size_t> (k)], fTgt[static_cast<std::size_t> (k)], f[k]->fAlphaQ15_, 8192, kQ23Max);
+                fQ15 = Int32x4::make (fCur[0] >> 8, fCur[1] >> 8, fCur[2] >> 8, fCur[3] >> 8);
             }
             if (qAny)
             {
-                prevQ = qCur;
-                qCur = sat24x4 (qCur + mulSplit15x4 (sat24x4 (qTgt - qCur), qAHi, qALo));
-                qcHi = qCur >> 16;
-                qcLo = (qCur >> 9) & mask7f;
+                for (int k = 0; k < 4; ++k)
+                    if (qCur[static_cast<std::size_t> (k)] != qTgt[static_cast<std::size_t> (k)])
+                        qCur[static_cast<std::size_t> (k)] = stepTowardsQ15 (qCur[static_cast<std::size_t> (k)], qTgt[static_cast<std::size_t> (k)], f[k]->qAlphaQ15_, 0, kQ23One >> 1);
+                qQ15 = Int32x4::make (qCur[0] >> 8, qCur[1] >> 8, qCur[2] >> 8, qCur[3] >> 8);
             }
 
             const Int32x4 x = Int32x4::make (bufs[0][i], bufs[1][i], bufs[2][i], bufs[3][i]);
-            low0 = sat24x4 (low0 + mulSplit15x4 (band0, fcHi, fcLo));
-            const Int32x4 h0 = sat24x4 (x - sat24x4 (low0 + mulSplit15x2x4 (band0, qcHi, qcLo)));
-            band0 = sat24x4 (band0 + mulSplit15x4 (h0, fcHi, fcLo));
+            low0 = sat24x4 (low0 + mulQ15x4 (band0, fQ15));
+            const Int32x4 h0 = sat24x4 (x - sat24x4 (low0 + mulQ15x2x4 (band0, qQ15)));
+            band0 = sat24x4 (band0 + mulQ15x4 (h0, fQ15));
             const Int32x4 y = Type == FilterType::LowPass ? low0 : (Type == FilterType::BandPass ? band0 : h0);
 
             Int32x4 out;
@@ -381,28 +364,19 @@ private:
                 if (compAny)
                 {
                     for (int k = 0; k < 4; ++k)
-                    {
-                        if (compCur[k] != compTgt[k])
-                        {
-                            const std::int32_t diff = compTgt[k] - compCur[k];
-                            std::int32_t step = mulSplit15 (diff, f[k]->qAlpha_.hi, f[k]->qAlpha_.lo);
-                            if (step == 0)
-                                step = diff > 0 ? 1 : -1;
-                            compCur[k] = std::clamp (compCur[k] + step, 0, kQ23One);
-                        }
-                    }
-                    compHi = Int32x4::make (compCur[0] >> 16, compCur[1] >> 16, compCur[2] >> 16, compCur[3] >> 16);
-                    compLo = Int32x4::make ((compCur[0] >> 9) & 0x7f, (compCur[1] >> 9) & 0x7f, (compCur[2] >> 9) & 0x7f, (compCur[3] >> 9) & 0x7f);
+                        if (compCur[static_cast<std::size_t> (k)] != compTgt[static_cast<std::size_t> (k)])
+                            compCur[static_cast<std::size_t> (k)] = stepTowardsQ15 (compCur[static_cast<std::size_t> (k)], compTgt[static_cast<std::size_t> (k)], f[k]->qAlphaQ15_, 0, kQ23One);
+                    compQ15 = Int32x4::make (compCur[0] >> 8, compCur[1] >> 8, compCur[2] >> 8, compCur[3] >> 8);
                 }
-                out = sat24x4 (mulSplit15x4 (y, compHi, compLo));
+                out = sat24x4 (mulQ15x4 (y, compQ15));
             }
             else
             {
                 const Int32x4 stage2In = s1Prev;
                 s1Prev = y;
-                low1 = sat24x4 (low1 + mulSplit15x4 (band1, fcHi, fcLo));
-                const Int32x4 h1 = sat24x4 (mulSplit15x2x4 (stage2In, qcHi, qcLo) - sat24x4 (low1 + mulSplit15x2x4 (band1, qcHi, qcLo)));
-                band1 = sat24x4 (band1 + mulSplit15x4 (h1, fcHi, fcLo));
+                low1 = sat24x4 (low1 + mulQ15x4 (band1, fQ15));
+                const Int32x4 h1 = sat24x4 (mulQ15x2x4 (stage2In, qQ15) - sat24x4 (low1 + mulQ15x2x4 (band1, qQ15)));
+                band1 = sat24x4 (band1 + mulQ15x4 (h1, fQ15));
                 out = Type == FilterType::LowPass ? low1 : (Type == FilterType::BandPass ? band1 : h1);
             }
             bufs[0][i] = out[0];
@@ -418,25 +392,23 @@ private:
             f[k]->stage1Prev_ = s1Prev[k];
             if (fAny && f[k]->fMoving_)
             {
-                f[k]->f_ = fCur[k];
-                f[k]->fc_ = { fcHi[k], fcLo[k] };
-                if (prevF[k] == fCur[k])
-                    f[k]->fMoving_ = false;
+                f[k]->f_ = fCur[static_cast<std::size_t> (k)];
+                f[k]->fQ15_ = fQ15[k];
+                f[k]->fMoving_ = fCur[static_cast<std::size_t> (k)] != fTgt[static_cast<std::size_t> (k)];
             }
             if (qAny && f[k]->qMoving_)
             {
-                f[k]->qHalf_ = qCur[k];
-                f[k]->qc_ = { qcHi[k], qcLo[k] };
-                if (prevQ[k] == qCur[k])
-                    f[k]->qMoving_ = false;
+                f[k]->qHalf_ = qCur[static_cast<std::size_t> (k)];
+                f[k]->qQ15_ = qQ15[k];
+                f[k]->qMoving_ = qCur[static_cast<std::size_t> (k)] != qTgt[static_cast<std::size_t> (k)];
             }
             if constexpr (! Steep)
             {
                 if (compAny && f[k]->compMoving_)
                 {
-                    f[k]->comp12_ = compCur[k];
-                    f[k]->comp12Split_ = splitCoeff15 (compCur[k]);
-                    f[k]->compMoving_ = compCur[k] != compTgt[k];
+                    f[k]->comp12_ = compCur[static_cast<std::size_t> (k)];
+                    f[k]->comp12Q15_ = compQ15[k];
+                    f[k]->compMoving_ = compCur[static_cast<std::size_t> (k)] != compTgt[static_cast<std::size_t> (k)];
                 }
             }
         }
@@ -445,8 +417,8 @@ private:
     std::array<Q23, 2> low_ {}, band_ {};
     Q23 stage1Prev_ { 0 };
     Q23 oldLow1_ { 0 }, oldBand1_ { 0 }, oldStage1Prev_ { 0 };
-    Coeff15 fc_ { splitCoeff15 (327680) }, qc_ { splitCoeff15 (kQ23One >> 1) };
-    Coeff15 fAlpha_ { splitCoeff15 (1 << 14) }, qAlpha_ { splitCoeff15 (1 << 14) }, comp12Split_ { splitCoeff15 (kQ23Max) };
+    std::int32_t fQ15_ { 1280 }, qQ15_ { 16384 }, comp12Q15_ { 32768 };
+    std::int32_t fAlphaQ15_ { 64 }, qAlphaQ15_ { 64 };
     Q23 f_ { 327680 }, fTarget_ { 327680 };
     Q23 qHalf_ { kQ23One >> 1 }, qHalfTarget_ { kQ23One >> 1 };
     Q23 comp12_ { kQ23Max }, comp12Target_ { kQ23Max };
@@ -456,6 +428,7 @@ private:
     bool fMoving_ { false }, qMoving_ { false }, compMoving_ { false }, fresh_ { true };
 
     std::array<double, 2> lowD_ {}, bandD_ {};
+    double stage1PrevD_ { 0.0 };
     double fD_ { 5.0 / 128.0 }, fTargetD_ { 5.0 / 128.0 }, fSmoothD_ { 1.0 / 512.0 };
     double qHalfD_ { 0.5 }, qHalfTargetD_ { 0.5 }, qSmoothD_ { 1.0 / 512.0 }, comp12D_ { 1.0 };
     bool freshD_ { true };
