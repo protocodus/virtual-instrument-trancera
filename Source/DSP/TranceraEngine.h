@@ -90,7 +90,6 @@ private:
         int portaRemain { 0 };
         int fadePhase { 16384 };
         int qSnapTicks { 0 };
-        int envUntilTick { kEnvelopeInterval + 1 };
         Q23 ampBaseQ22 { 0 }, ampTargetQ23 { 0 }, ampSmoothedQ23 { 0 };
         Coeff15 ampAlpha {}, ampSplit {};
         bool ampMoving { false };

@@ -771,13 +771,20 @@ public:
         feedback_.prepare();
     }
 
+    void reset() noexcept
+    {
+        p1_ = 0;
+        p2_ = 0;
+        last2_ = 0;
+        dcAcc_ = 0;
+        feedback_.reset();
+    }
+
     void trigger (Random& random, Wave1 wave, bool fresh, bool snapFeedback = false) noexcept
     {
         if (fresh)
         {
             super_.trigger (random);
-            p1_ = wrap24 (static_cast<std::int32_t> (random.next() >> 8));
-            p2_ = wrap24 (static_cast<std::int32_t> (random.next() >> 8));
             last2_ = 0;
             dcAcc_ = 0;
             noise_.reset (random);

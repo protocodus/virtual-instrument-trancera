@@ -208,6 +208,13 @@ int main (int argc, char** argv)
             words >> on;
             engine->setAnalogColor (on != 0);
         }
+        else if (kind == "seed")
+        {
+            std::uint32_t s = 1u;
+            words >> s;
+            engine->prepare (rate, s);
+            engine->setPatch (Part::Upper, patch);
+        }
         else
         {
             std::fprintf (stderr, "unknown event %s\n", kind.c_str());

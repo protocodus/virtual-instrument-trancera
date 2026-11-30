@@ -3511,6 +3511,59 @@ void commercialQuality()
         }
         check (maxSwitchStep < 0.25, "Volume change and Single/Dual switch fade smoothly without pop");
     }
+
+    // Ring Modulator octave phase alignment stays locked across notes and repeats deterministically across reset().
+    {
+        Engine e;
+        e.prepare (88200.0, 99u, false);
+        e.setDacEnabled (false);
+        e.setOutputNode (OutputNode::Digital);
+        Patch p;
+        p.osc1 = { Wave1::Saw, 32, 0 };
+        p.osc2 = { Wave2::Triangle, false, -12, 0, 0, 0 };
+        p.ring = true;
+        p.balance = 63;
+        p.filter.cutoff = 127;
+        p.amp = { 0, 0, 127, 0 };
+        e.setPatch (Part::Upper, p);
+
+        const auto renderNoteRms = [&] () -> double
+        {
+            constexpr int block = 64;
+            std::array<float, block> l {}, r {};
+            e.noteOn (60, 100);
+            double sumSq = 0.0;
+            int count = 0;
+            // 0.6 s note on (826 blocks ~ 52864 samples); measure steady window after initial attack.
+            for (int b = 0; b < 826; ++b)
+            {
+                e.render (l.data(), r.data(), block);
+                if (b >= 138 && b < 689)
+                {
+                    for (int i = 0; i < block; ++i)
+                    {
+                        const double s = 0.5 * (l[static_cast<std::size_t> (i)] + r[static_cast<std::size_t> (i)]);
+                        sumSq += s * s;
+                    }
+                    count += block;
+                }
+            }
+            e.noteOff (60);
+            // 0.15 s gap (~207 blocks) so voice cleanly releases before next note.
+            for (int b = 0; b < 207; ++b)
+                e.render (l.data(), r.data(), block);
+            return std::sqrt (sumSq / std::max (count, 1));
+        };
+
+        const double rms1 = renderNoteRms();
+        const double rms2 = renderNoteRms();
+        const double diffDb = std::abs (db (rms1 / std::max (rms2, 1.0e-12)));
+        check (rms1 > 0.005 && diffDb < 0.5, "Ring Mod octave notes remain phase-locked (< 0.5 dB spread)");
+
+        e.reset();
+        const double rmsAfterReset = renderNoteRms();
+        check (std::abs (rms1 - rmsAfterReset) < 1.0e-6, "Engine::reset() resets OscillatorPair phase deterministically");
+    }
 }
 
 int main (int argc, char** argv)

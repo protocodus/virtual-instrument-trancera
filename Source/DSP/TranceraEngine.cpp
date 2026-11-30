@@ -170,10 +170,10 @@ void Engine::reset() noexcept
         v.portaRemain = 0;
         v.fadePhase = 16384;
         v.qSnapTicks = 0;
-        v.envUntilTick = kEnvelopeInterval + 1;
         v.ampEnv.reset();
         v.filterEnv.reset();
         v.pitchEnv.reset();
+        v.oscillators.reset();
         v.filter.reset();
         v.ampBaseQ22 = v.ampTargetQ23 = v.ampSmoothedQ23 = 0;
         v.ampAlpha = splitCoeff15 (mapping::envSmootherAlphaQ23 (11));
@@ -575,11 +575,7 @@ void Engine::release (Voice& v, int part) noexcept
     v.filterEnv.release();
     v.pitchEnv.release();
     if (v.active)
-    {
         controlVoice (v, part, false, contModActive_);
-        if (v.ampEnv.isFastRelease() || v.filterEnv.isFastRelease())
-            v.envUntilTick = std::min (v.envUntilTick, 1);
-    }
 }
 
 void Engine::trigger (Voice& v, int part, int note, int velocity, bool retrigger, bool mayGlide) noexcept
@@ -665,7 +661,6 @@ void Engine::trigger (Voice& v, int part, int note, int velocity, bool retrigger
     v.filterEnv.trigger (flags.filtActive, flags.filtEdge, flags.filtUseEnvSpeed);
     v.pitchEnv.configure (p.pitchAttack, p.pitchDecay, 0.0, p.pitchDecay);
     v.pitchEnv.trigger();
-    v.envUntilTick = 442;
 
     if (fresh || ! monophonic (p))
         v.oscillators.trigger (random_, p.osc1.wave, fresh, ! (p.portamento && mayGlide));
@@ -1200,7 +1195,7 @@ void Engine::control() noexcept
         const Span range = span (part);
         for (int i = range.first; i < range.first + range.count; ++i)
             if (Voice& v = voices_[static_cast<std::size_t> (i)]; v.active)
-                controlVoice (v, part, false, contModActive_);
+                controlVoice (v, part, true, contModActive_);
     }
 }
 
@@ -1657,42 +1652,16 @@ void Engine::renderTicks (Stereo* out, int count) noexcept
             if (ev.offNote < 0 && ev.onNote < 0)
                 break;
         }
-        for (int part = 0; part < partCount(); ++part)
-        {
-            const Span range = span (part);
-            for (int i = range.first; i < range.first + range.count; ++i)
-            {
-                Voice& v = voices_[static_cast<std::size_t> (i)];
-                if (v.active && v.envUntilTick <= 1)
-                {
-                    v.envUntilTick = kEnvelopeInterval + 1;
-                    controlVoice (v, part, true, contModActive_);
-                }
-            }
-        }
         if (untilControl_ <= 1)
         {
             untilControl_ = kEnvelopeInterval + 1;
             control();
         }
-        int minEnvTick = untilControl_ - 1;
-        for (int part = 0; part < partCount(); ++part)
-        {
-            const Span range = span (part);
-            for (int i = range.first; i < range.first + range.count; ++i)
-            {
-                const Voice& v = voices_[static_cast<std::size_t> (i)];
-                if (v.active)
-                    minEnvTick = std::min (minEnvTick, std::max (1, v.envUntilTick - 1));
-            }
-        }
+        const int minEnvTick = untilControl_ - 1;
         const int fadeStep = (modeFadeState_ == ModeFadeState::FadeOut) ? std::max (1, modeFade_) : kChunkSize;
         const int arpStep = arp_.active() ? std::max (1, arp_.ticksUntilEvent()) : kChunkSize;
         const int n = std::min ({ count - pos, minEnvTick, arpStep, fadeStep, kChunkSize });
         untilControl_ -= n;
-        for (Voice& v : voices_)
-            if (v.active)
-                v.envUntilTick -= n;
         renderChunk (out + pos, n);
         pos += n;
         if (modeFadeState_ == ModeFadeState::FadeOut && modeFade_ <= 0)
