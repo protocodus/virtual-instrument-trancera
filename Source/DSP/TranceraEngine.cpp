@@ -204,6 +204,7 @@ void Engine::reset() noexcept
         s.panLSplit = splitCoeff15 (s.panLQ23);
         s.panRSplit = splitCoeff15 (s.panRQ23);
         s.spreadQ23 = s.spreadTargetQ23 = 0;
+        s.patchGainQ20 = PartState::kGainUnitQ20 << std::clamp (s.patch.patchGain, 0, 2);
         s.stereoActive = false;
         s.tone.reset();
         s.toneR.reset();
@@ -557,6 +558,7 @@ void Engine::setPatch (Part which, const Patch& patch) noexcept
         s.delay.snap();
         s.chorus.snap();
         s.spreadQ23 = s.spreadTargetQ23;
+        s.patchGainQ20 = PartState::kGainUnitQ20 << std::clamp (patch.patchGain, 0, 2);
         s.stereoActive = s.spreadQ23 != 0;
         if (patch.pan == PanMode::Off || patch.pan == PanMode::Manual)
         {
@@ -1577,10 +1579,12 @@ void Engine::renderChunk (Stereo* out, int n, Stereo* partAOut, Stereo* partBOut
             s.chorus.processBlockMixQ23 (fxL, fxR, n);
         }
 
-        const std::int64_t gainScale = std::int64_t { 1 } << std::clamp (s.patch.patchGain, 0, 2);
+        const int gainShift = std::clamp (s.patch.patchGain, 0, 2);
+        const std::int64_t gainScale = std::int64_t { 1 } << gainShift;
+        const Q23 gainTarget = PartState::kGainUnitQ20 << gainShift;
         std::int32_t* const dL = partL[part];
         std::int32_t* const dR = partR[part];
-        if (s.panLQ23 == s.panTargetLQ23 && s.panRQ23 == s.panTargetRQ23)
+        if (s.panLQ23 == s.panTargetLQ23 && s.panRQ23 == s.panTargetRQ23 && s.patchGainQ20 == gainTarget)
         {
             const std::int32_t lHi = s.panLSplit.hi, lLo = s.panLSplit.lo;
             const std::int32_t rHi = s.panRSplit.hi, rLo = s.panRSplit.lo;
@@ -1603,7 +1607,7 @@ void Engine::renderChunk (Stereo* out, int n, Stereo* partAOut, Stereo* partBOut
         }
         else
         {
-            Q23 pL = s.panLQ23, pR = s.panRQ23;
+            Q23 pL = s.panLQ23, pR = s.panRQ23, g = s.patchGainQ20;
             const Q23 tL = s.panTargetLQ23, tR = s.panTargetRQ23;
             Coeff15 lSp = s.panLSplit, rSp = s.panRSplit;
             for (int j = 0; j < n; ++j)
@@ -1618,13 +1622,26 @@ void Engine::renderChunk (Stereo* out, int n, Stereo* partAOut, Stereo* partBOut
                     pR = smoothStepQ23 (pR, tR, 9);
                     rSp = splitCoeff15 (pR);
                 }
+                if (g != gainTarget)
+                    g = smoothStepQ23 (g, gainTarget, 8);
                 const std::int32_t wl = mulSplit15 (fxL[j], lSp.hi, lSp.lo);
                 const std::int32_t wr = mulSplit15 (fxR[j], rSp.hi, rSp.lo);
-                dL[j] = gainScale == 1 ? wl : sat24 (static_cast<std::int64_t> (wl) * gainScale);
-                dR[j] = gainScale == 1 ? wr : sat24 (static_cast<std::int64_t> (wr) * gainScale);
+                if (g == PartState::kGainUnitQ20)
+                {
+                    dL[j] = wl;
+                    dR[j] = wr;
+                }
+                else
+                {
+                    const std::int64_t pL64 = static_cast<std::int64_t> (wl) * g;
+                    const std::int64_t pR64 = static_cast<std::int64_t> (wr) * g;
+                    dL[j] = sat24 (pL64 >= 0 ? (pL64 >> 20) : -((-pL64) >> 20));
+                    dR[j] = sat24 (pR64 >= 0 ? (pR64 >> 20) : -((-pR64) >> 20));
+                }
             }
             s.panLQ23 = pL; s.panRQ23 = pR;
             s.panLSplit = lSp; s.panRSplit = rSp;
+            s.patchGainQ20 = g;
         }
     }
 
@@ -1860,6 +1877,7 @@ void Engine::render (float* left, float* right, int frames,
                 s.panRQ23 = s.panTargetRQ23;
                 s.panLSplit = splitCoeff15 (s.panLQ23);
                 s.panRSplit = splitCoeff15 (s.panRQ23);
+                s.patchGainQ20 = PartState::kGainUnitQ20 << std::clamp (s.patch.patchGain, 0, 2);
             }
             volCur_ = volume_;
         }

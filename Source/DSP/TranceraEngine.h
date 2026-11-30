@@ -113,6 +113,7 @@ private:
     struct PartState
     {
         static constexpr Q23 kPanCenterQ23 = 22784 << 8;
+        static constexpr Q23 kGainUnitQ20 = 1 << 20;
 
         Patch patch;
         ToneControl tone, toneR;
@@ -130,6 +131,7 @@ private:
         Q23 panTargetLQ23 { kPanCenterQ23 }, panTargetRQ23 { kPanCenterQ23 };
         Coeff15 panLSplit { splitCoeff15 (kPanCenterQ23) }, panRSplit { splitCoeff15 (kPanCenterQ23) };
         Q23 spreadQ23 { 0 }, spreadTargetQ23 { 0 };
+        Q23 patchGainQ20 { kGainUnitQ20 };
         bool hasPlayed { false }, lfoEdge { false }, stereoActive { false };
     };
 
