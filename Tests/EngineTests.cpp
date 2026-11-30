@@ -3290,6 +3290,38 @@ void sysexCodec()
            && reimportedPanel.patches[0].patch.velocityMatrix.level == 72
            && std::abs (reimportedPanel.patches[0].patch.velocityMatrix.cutoff - (-65)) <= 1,
            "panel Velocity & FilterVelocity export into JP VelocityMatrix");
+
+    // 8. Full Performance Common + Part Upper/Lower SysEx round-trip.
+    Performance perfOut {};
+    perfOut.name = "Split Dual Test!";
+    perfOut.keyMode = KeyMode::Split;
+    perfOut.splitPoint = 64;
+    perfOut.partDetune = -14;
+    perfOut.voiceAssign = VoiceAssign::Split5_3;
+    perfOut.arpDestination = ArpDestination::Lower;
+    perfOut.upper = full;
+    perfOut.upper.partTranspose = 12;
+    perfOut.upper.patchGain = 1;
+    perfOut.upper.arp = { true, ArpMode::UpDown, 2, 4, 80, true };
+    perfOut.lower.partTranspose = -12;
+    perfOut.lower.patchGain = 2;
+    perfOut.lower.level = 88;
+    const auto perfSyx = encodePerformance (perfOut, Format::JP8080, 5);
+    const ParseResult perfParsed = parseStream (perfSyx.data(), perfSyx.size());
+    check (perfParsed.performances.size() == 1
+           && perfParsed.performances[0].slotIndex == 5
+           && perfParsed.performances[0].performance.name == "Split Dual Test!"
+           && perfParsed.performances[0].performance.keyMode == KeyMode::Split
+           && perfParsed.performances[0].performance.splitPoint == 64
+           && perfParsed.performances[0].performance.partDetune == -14
+           && perfParsed.performances[0].performance.voiceAssign == VoiceAssign::Split5_3
+           && perfParsed.performances[0].performance.arpDestination == ArpDestination::Lower
+           && perfParsed.performances[0].performance.upper.partTranspose == 12
+           && perfParsed.performances[0].performance.upper.patchGain == 1
+           && perfParsed.performances[0].performance.lower.partTranspose == -12
+           && perfParsed.performances[0].performance.lower.patchGain == 2
+           && perfParsed.performances[0].performance.lower.level == 88,
+           "Performance SysEx Common + PartUpper/PartLower + patches round-trip accurately");
 }
 
 void modulationOutputs()
@@ -3563,6 +3595,87 @@ void commercialQuality()
         e.reset();
         const double rmsAfterReset = renderNoteRms();
         check (std::abs (rms1 - rmsAfterReset) < 1.0e-6, "Engine::reset() resets OscillatorPair phase deterministically");
+    }
+
+    // Performance controls round-trip + Split mode + VoiceAssign + ArpDestination + PatchGain + Direct A/B Out isolation & zero Main Out impact.
+    {
+        const Performance pDefaults {};
+        for (int c = 0; c < kPerfControlCount; ++c)
+        {
+            const ControlInfo& info = kPerformanceControls[static_cast<std::size_t> (c)];
+            near (performanceControlValue (pDefaults, c), info.initial, 0, std::string (info.id) + " default");
+            Performance pTest {};
+            applyPerformanceControl (pTest, c, info.min);
+            near (performanceControlValue (pTest, c), info.min, 0, std::string (info.id) + " min");
+            applyPerformanceControl (pTest, c, info.max);
+            near (performanceControlValue (pTest, c), info.max, 0, std::string (info.id) + " max");
+        }
+
+        for (double sr : { 88200.0, 48000.0 })
+        {
+            Engine mainOnly, withDirect;
+            mainOnly.prepare (sr, 77u, true);
+            withDirect.prepare (sr, 77u, true);
+            for (Engine* eng : { &mainOnly, &withDirect })
+            {
+                eng->setDacEnabled (false);
+                eng->setOutputNode (OutputNode::Digital);
+                Patch up, lo;
+                up.osc1 = { Wave1::Saw, 0, 0 };
+                up.amp = { 0, 0, 127, 0 };
+                up.filter.cutoff = 127;
+                up.partTranspose = 12;
+                lo.osc1 = { Wave1::Square, 0, 0 };
+                lo.amp = { 0, 0, 127, 0 };
+                lo.filter.cutoff = 127;
+                lo.patchGain = 1; // +6 dB
+                eng->setPatch (Part::Upper, up);
+                eng->setPatch (Part::Lower, lo);
+                eng->setMode (KeyMode::Split);
+                eng->setSplitPoint (60);
+                eng->setVoiceAssign (VoiceAssign::Split6_2);
+            }
+
+            auto renderBlock = [] (Engine& eng, float* mL, float* mR, float* aL, float* aR, float* bL, float* bR, int n)
+            {
+                eng.render (mL, mR, n, aL, aR, bL, bR);
+            };
+            std::array<float, 64> mL1 {}, mR1 {}, mL2 {}, mR2 {}, aL {}, aR {}, bL {}, bR {};
+
+            // Play below split (MIDI 48 -> Part B only): Main == Direct B (exact up to float), Direct A == 0, Main invariant whether Direct A/B connected.
+            mainOnly.noteOn (48, 100);
+            withDirect.noteOn (48, 100);
+            double sumA = 0.0, sumB = 0.0, maxDiffMain = 0.0;
+            for (int b = 0; b < 40; ++b)
+            {
+                mainOnly.render (mL1.data(), mR1.data(), 64);
+                renderBlock (withDirect, mL2.data(), mR2.data(), aL.data(), aR.data(), bL.data(), bR.data(), 64);
+                for (int i = 0; i < 64; ++i)
+                {
+                    maxDiffMain = std::max (maxDiffMain, static_cast<double> (std::abs (mL1[static_cast<std::size_t> (i)] - mL2[static_cast<std::size_t> (i)])));
+                    sumA += std::abs (aL[static_cast<std::size_t> (i)]);
+                    sumB += std::abs (bL[static_cast<std::size_t> (i)]);
+                }
+            }
+            check (sumA == 0.0 && sumB > 1.0 && maxDiffMain < 1e-6,
+                   "Split note < splitPoint sounds on Part B Direct only and Main Out is bit-identical");
+
+            // Now press >= splitPoint (MIDI 64 -> Part A only, 6-voice cap): Part A Direct activates cleanly.
+            mainOnly.noteOn (64, 100);
+            withDirect.noteOn (64, 100);
+            sumA = 0.0;
+            for (int b = 0; b < 40; ++b)
+            {
+                mainOnly.render (mL1.data(), mR1.data(), 64);
+                renderBlock (withDirect, mL2.data(), mR2.data(), aL.data(), aR.data(), bL.data(), bR.data(), 64);
+                for (int i = 0; i < 64; ++i)
+                {
+                    maxDiffMain = std::max (maxDiffMain, static_cast<double> (std::abs (mL1[static_cast<std::size_t> (i)] - mL2[static_cast<std::size_t> (i)])));
+                    sumA += std::abs (aL[static_cast<std::size_t> (i)]);
+                }
+            }
+            check (sumA > 0.5 && maxDiffMain < 1e-6, "Split note >= splitPoint drives Part A Direct with zero Main Out impact");
+        }
     }
 }
 

@@ -3,9 +3,13 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 
 namespace trancera
 {
+enum class KeyMode : std::uint8_t { Single, Dual, Split };
+enum class ArpDestination : std::uint8_t { Both, Lower, Upper };
+enum class VoiceAssign : std::uint8_t { Split2_6, Split3_5, Split4_4, Split5_3, Split6_2 };
 enum class Wave1 : std::uint8_t { SuperSaw, TriangleMod, Noise, FeedbackOsc, Square, Saw, Triangle };
 enum class Wave2 : std::uint8_t { Square, Saw, Triangle, Noise };
 enum class FilterType : std::uint8_t { HighPass, BandPass, LowPass };
@@ -130,6 +134,21 @@ struct Patch
     int unisonSpread { 0 };  // 0..100 %, stereo pan spread of unison voices
     ArpParams arp;
     VelocityMatrix velocityMatrix;
+    // Performance Part (0x10 / 0x11) overlays with neutral single-patch defaults.
+    int partTranspose { 0 }; // -24..24 semitones
+    int patchGain { 0 };     // 0 = 0 dB, 1 = +6 dB, 2 = +12 dB
+};
+
+struct Performance
+{
+    Patch upper;
+    Patch lower;
+    std::string name { "Init Perf" };
+    KeyMode keyMode { KeyMode::Single };
+    int splitPoint { 60 };
+    int partDetune { 0 }; // -50..50 cents applied to Lower
+    VoiceAssign voiceAssign { VoiceAssign::Split4_4 };
+    ArpDestination arpDestination { ArpDestination::Both };
 };
 
 // The patch as one voice plays it: the velocity matrix's offsets added at the

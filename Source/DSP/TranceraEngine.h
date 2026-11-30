@@ -14,7 +14,6 @@
 namespace trancera
 {
 enum class Part : std::uint8_t { Upper, Lower };
-enum class KeyMode : std::uint8_t { Single, Dual };
 
 struct ContinuousMod
 {
@@ -40,14 +39,24 @@ public:
 
     void setPatch (Part part, const Patch& patch) noexcept;
     void setMode (KeyMode mode) noexcept;
+    void setSplitPoint (int note) noexcept;
     void setPartDetune (int cents) noexcept;
-    void setOutputNode (OutputNode node) noexcept { output_.prepare (node); }
+    void setVoiceAssign (VoiceAssign assign) noexcept;
+    void setArpDestination (ArpDestination dest) noexcept;
+    void setOutputNode (OutputNode node) noexcept
+    {
+        output_.prepare (node);
+        partOutput_[0].prepare (node);
+        partOutput_[1].prepare (node);
+    }
     // Enables or bypasses the DAC and analogue output stage (on by default).
     void setDacEnabled (bool on) noexcept
     {
         if (everTriggered_ && on != output_.dacEnabled())
             silentTicks_ = 0;
         output_.setDacEnabled (on);
+        partOutput_[0].setDacEnabled (on);
+        partOutput_[1].setDacEnabled (on);
     }
     [[nodiscard]] bool dacEnabled() const noexcept { return output_.dacEnabled(); }
     void setAnalogColor (bool on) noexcept { setDacEnabled (on); }
@@ -68,6 +77,9 @@ public:
     void setTempo (double bpm) noexcept;
 
     void render (float* left, float* right, int frames) noexcept;
+    void render (float* left, float* right, int frames,
+                 float* partALeft, float* partARight,
+                 float* partBLeft, float* partBRight) noexcept;
     [[nodiscard]] int activeVoices() const noexcept;
     [[nodiscard]] double lfo1Output() const noexcept;
     [[nodiscard]] double lfo2Output() const noexcept;
@@ -129,11 +141,11 @@ private:
     [[nodiscard]] Span span (int part) const noexcept;
     [[nodiscard]] int partOfVoice (const Voice* v) const noexcept;
     [[nodiscard]] const Voice* latestActiveVoice (int part) const noexcept;
-    [[nodiscard]] int partCount() const noexcept { return mode_ == KeyMode::Dual ? 2 : 1; }
+    [[nodiscard]] int partCount() const noexcept { return mode_ == KeyMode::Single ? 1 : 2; }
     void applyUnisonVoiceParams (int part) noexcept;
     void startPart (int part, int note, int velocity) noexcept;
     void startMono (int part, int note, int velocity, bool retrigger) noexcept;
-    void voiceNoteOn (int note, int velocity) noexcept;
+    void voiceNoteOn (int note, int velocity, int partMask = 3) noexcept;
     void voiceNoteOff (int note, bool obeySustain) noexcept;
     void trigger (Voice& voice, int part, int note, int velocity, bool retrigger, bool mayGlide) noexcept;
     void release (Voice& voice, int part) noexcept;
@@ -143,18 +155,22 @@ private:
     void controlVoice (Voice& voice, int part, bool advanceTick, bool cvFast = false) noexcept;
     void refreshVoices (bool cvFast = false) noexcept;
     void stepContinuousMod (int ticks) noexcept;
-    void renderChunk (Stereo* out, int n) noexcept;
-    void renderTicks (Stereo* out, int count) noexcept;
+    void renderChunk (Stereo* out, int n, Stereo* partAOut = nullptr, Stereo* partBOut = nullptr) noexcept;
+    void renderTicks (Stereo* out, int count, Stereo* partAOut = nullptr, Stereo* partBOut = nullptr) noexcept;
     void advanceIdleTicks (int ticks) noexcept;
     Stereo tick() noexcept;
 
     std::array<Voice, maxVoices> voices_ {};
     std::array<PartState, 2> parts_ {};
     AnalogOutput output_;
+    std::array<AnalogOutput, 2> partOutput_;
     Resampler resampler_;
+    std::array<Resampler, 2> partResampler_;
     Arpeggiator arp_;
     Random random_;
     KeyMode mode_ { KeyMode::Single }, pendingMode_ { KeyMode::Single };
+    VoiceAssign voiceAssign_ { VoiceAssign::Split4_4 }, pendingVoiceAssign_ { VoiceAssign::Split4_4 };
+    ArpDestination arpDest_ { ArpDestination::Both };
     ModeFadeState modeFadeState_ { ModeFadeState::Idle };
     int modeFade_ { 128 };
     std::uint32_t seed_ { 8000 };
@@ -163,8 +179,9 @@ private:
     double bend_ { 0.0 }, mod_ { 0.0 }, aftertouch_ { 0.0 }, volume_ { 1.0 }, volCur_ { 1.0 }, volAlpha_ { 0.01 }, tune_ { 0.0 }, tempo_ { 120.0 };
     ContinuousMod contModTarget_ {}, contModCur_ {};
     bool contModActive_ { false }, contModMoving_ { false };
-    bool transportPlaying_ { false }, wasIdle_ { false }, monoOutput_ { false };
-    int partDetune_ { 0 }, untilControl_ { kEnvelopeInterval }, silentTicks_ { 0 };
+    bool transportPlaying_ { false }, wasIdle_ { false }, monoOutput_ { false }, dualCapable_ { false };
+    std::array<bool, 2> partOutConnected_ { { false, false } };
+    int partDetune_ { 0 }, splitPoint_ { 60 }, untilControl_ { kEnvelopeInterval }, silentTicks_ { 0 };
     bool sustain_ { false }, everTriggered_ { false };
 };
 } // namespace trancera

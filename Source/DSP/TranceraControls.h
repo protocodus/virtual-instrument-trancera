@@ -36,7 +36,14 @@ enum Control : int
     kUnison, kUnisonDetune, kArp, kArpMode, kArpRange, kArpRate, kArpGate, kArpHold,
     kFilterVelocity, kAftertouchCutoff, kAftertouchLfo2, kUnisonSpread, kDelaySync,
     kLfo1Sync, kLfo1Retrig,
+    kPartTranspose, kPatchGain,
     kControlCount
+};
+
+enum PerfControl : int
+{
+    kKeyMode, kSplitPoint, kPartDetune, kVoiceAssign, kArpDestination,
+    kPerfControlCount
 };
 
 // Initial values are the default Patch's, so a new instance plays as the
@@ -114,10 +121,43 @@ inline constexpr std::array<ControlInfo, kControlCount> kControls { {
     { "delay_sync", "Delay Sync", 0, 11, 0, 12 },
     { "lfo1_sync", "LFO 1 Sync", 0, 1, 0, 2 },
     { "lfo1_retrig", "LFO 1 Retrig", 0, 1, 0, 2 },
+    { "part_transpose", "Part Pitch", -24, 24, 0, 0 },
+    { "patch_gain", "Part Gain", 0, 2, 0, 3 },
 } };
+
+inline constexpr std::array<ControlInfo, kPerfControlCount> kPerformanceControls { {
+    { "key_mode", "Key Mode", 0, 2, 0, 3 },
+    { "split_point", "Split Point", 0, 127, 60, 0 },
+    { "part_detune", "Part Detune", -50, 50, 0, 0 },
+    { "voice_assign", "Voice Assign", 0, 4, 2, 5 },
+    { "arp_dest", "Arp Destination", 0, 2, 0, 3 },
+} };
+
+// True for controls stored per Part (Upper / Lower), false for global controls mirrored from Upper.
+[[nodiscard]] constexpr bool isPerPartControl (int control) noexcept
+{
+    switch (control)
+    {
+        case kBendRange:
+        case kArp:
+        case kArpMode:
+        case kArpRange:
+        case kArpRate:
+        case kArpGate:
+        case kArpHold:
+        case kAftertouchCutoff:
+        case kAftertouchLfo2:
+            return false;
+        default:
+            return control >= 0 && control < kControlCount;
+    }
+}
 
 // The patch with one control set; out-of-range values are clamped.
 void applyControl (Patch& patch, int control, int value) noexcept;
 // A control's value in a patch.
 [[nodiscard]] int controlValue (const Patch& patch, int control) noexcept;
+// Performance-common control helpers.
+void applyPerformanceControl (Performance& perf, int control, int value) noexcept;
+[[nodiscard]] int performanceControlValue (const Performance& perf, int control) noexcept;
 } // namespace trancera

@@ -61,9 +61,18 @@ struct PatchRecord
     ImportWarnings warnings;
 };
 
+struct PerformanceRecord
+{
+    Performance performance;
+    int slotIndex { -1 }; // -1 = Temp Performance (01 00), 0..63 = Perf P11..P88 (03 xx)
+    Format detectedFormat { Format::JP8000 };
+    bool checksumErrors { false };
+};
+
 struct ParseResult
 {
     std::vector<PatchRecord> patches;
+    std::vector<PerformanceRecord> performances;
     int messagesParsed { 0 };
     int badChecksums { 0 };
     int ignoredMessages { 0 };
@@ -112,6 +121,13 @@ std::size_t writePatchBytes (const Patch& patch, std::string_view name, Format f
                                                         Format format = Format::JP8080,
                                                         std::uint8_t deviceId = kDefaultDeviceId,
                                                         bool hardwareSplit = true);
+
+// Encodes one Performance (Common + Part Upper/Lower + Upper/Lower patches) as DT1 SysEx messages.
+[[nodiscard]] std::vector<std::uint8_t> encodePerformance (const Performance& perf,
+                                                           Format format = Format::JP8080,
+                                                           int slotIndex = -1,
+                                                           std::uint8_t deviceId = kDefaultDeviceId,
+                                                           bool hardwareSplit = true);
 
 // Parses raw .syx streams OR Standard MIDI File (.mid) containers holding JP-8000/JP-8080 DT1 dumps.
 [[nodiscard]] ParseResult parseStream (const std::uint8_t* data, std::size_t size, bool strictChecksum = true);

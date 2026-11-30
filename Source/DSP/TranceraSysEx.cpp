@@ -42,6 +42,22 @@ int mapBeatPatternToArpRate (int pattern) noexcept
     }
 }
 
+int mapArpRateToBeatPattern (int rate) noexcept
+{
+    switch (rate)
+    {
+        case 0: return 0; // 1/4
+        case 1: return 2; // 1/8D -> nearest 1/8
+        case 2: return 1; // 1/4T (1/6)
+        case 3: return 2; // 1/8
+        case 4: return 3; // 1/8T (1/12)
+        case 5: return 4; // 1/16
+        case 6: return 4; // 1/16T -> nearest 1/16
+        case 7: return 5; // 1/32
+        default: return 4;
+    }
+}
+
 int mapHardwareDelaySync (int hw) noexcept
 {
     static constexpr std::array<int, 11> kMap { 0, 3, 4, 5, 6, 7, 8, 9, 10, 10, 11 };
@@ -50,6 +66,16 @@ int mapHardwareDelaySync (int hw) noexcept
     if (hw >= static_cast<int> (kMap.size()))
         return 11;
     return kMap[static_cast<std::size_t> (hw)];
+}
+
+int mapDelaySyncToHardware (int sync) noexcept
+{
+    static constexpr std::array<int, 12> kRev { 0, 0, 1, 1, 2, 3, 4, 5, 6, 7, 8, 10 };
+    if (sync < 0)
+        return 0;
+    if (sync >= static_cast<int> (kRev.size()))
+        return 10;
+    return kRev[static_cast<std::size_t> (sync)];
 }
 
 void computePatchBaseAddress (SlotKind slot, int slotIndex, std::uint8_t a[4]) noexcept
@@ -115,15 +141,30 @@ void appendDt1Packet (std::vector<std::uint8_t>& out, std::uint8_t deviceId,
 struct PerfOverlay
 {
     bool hasCommon { false };
+    std::array<char, 16> rawName {};
+    bool hasName { false };
+    int keyMode { 0 };
+    int splitPoint { 60 };
+    int partDetune { 0 };
     int arpDest { 0 };
+    int voiceAssign { 2 };
     bool arpOn { false };
     int arpMode { 0 };
     int arpBeatPattern { 4 };
     int arpRange { 0 };
     bool arpHold { false };
 
+    bool hasUpperTranspose { false };
+    int upperTranspose { 0 };
+    bool hasUpperGain { false };
+    int upperGain { 0 };
     bool hasUpperDelaySync { false };
     int upperDelaySync { 0 };
+
+    bool hasLowerTranspose { false };
+    int lowerTranspose { 0 };
+    bool hasLowerGain { false };
+    int lowerGain { 0 };
     bool hasLowerDelaySync { false };
     int lowerDelaySync { 0 };
 };
@@ -336,6 +377,14 @@ PatchRecord decodeSlotBuffer (const RawSlotBuffer& slot, const PerfOverlay* over
             p.effects.delaySync = mapHardwareDelaySync (overlay->lowerDelaySync);
         else if (! isLower && overlay->hasUpperDelaySync)
             p.effects.delaySync = mapHardwareDelaySync (overlay->upperDelaySync);
+        if (isLower && overlay->hasLowerTranspose)
+            p.partTranspose = clampByte (overlay->lowerTranspose - 24, -24, 24);
+        else if (! isLower && overlay->hasUpperTranspose)
+            p.partTranspose = clampByte (overlay->upperTranspose - 24, -24, 24);
+        if (isLower && overlay->hasLowerGain)
+            p.patchGain = clampByte (overlay->lowerGain, 0, 2);
+        else if (! isLower && overlay->hasUpperGain)
+            p.patchGain = clampByte (overlay->upperGain, 0, 2);
     }
 
     rec.detectedFormat = hasRackBytes ? Format::JP8080 : Format::JP8000;
@@ -710,6 +759,61 @@ std::vector<std::uint8_t> encodeUserBank (const std::vector<std::pair<std::strin
     return out;
 }
 
+std::vector<std::uint8_t> encodePerformance (const Performance& perf, Format format,
+                                             int slotIndex, std::uint8_t deviceId, bool hardwareSplit)
+{
+    const bool isUserPerf = slotIndex >= 0;
+    const int perfIdx = std::clamp (slotIndex, 0, 63);
+    const std::uint8_t a3 = static_cast<std::uint8_t> (isUserPerf ? 0x03 : 0x01);
+    const std::uint8_t a2 = static_cast<std::uint8_t> (isUserPerf ? perfIdx : 0x00);
+
+    std::array<std::uint8_t, 0x1C> common {};
+    const std::string cleanName = sanitizePatchName (perf.name);
+    for (std::size_t i = 0; i < 16; ++i)
+        common[i] = static_cast<std::uint8_t> (i < cleanName.size() ? static_cast<unsigned char> (cleanName[i]) : 0x20u);
+    common[0x10] = static_cast<std::uint8_t> (clampByte (static_cast<int> (perf.keyMode), 0, 2));
+    common[0x11] = static_cast<std::uint8_t> (clampByte (perf.splitPoint, 0, 127));
+    common[0x12] = 0; // Panel Select Upper
+    common[0x13] = static_cast<std::uint8_t> (clampByte (perf.partDetune + 50, 0, 100));
+    common[0x14] = 0; // Output Assign Mix Out
+    common[0x15] = static_cast<std::uint8_t> (clampByte (static_cast<int> (perf.arpDestination), 0, 2));
+    common[0x16] = static_cast<std::uint8_t> (clampByte (static_cast<int> (perf.voiceAssign), 0, 4));
+    common[0x17] = static_cast<std::uint8_t> (perf.upper.arp.on ? 1 : 0);
+    common[0x18] = static_cast<std::uint8_t> (clampByte (static_cast<int> (perf.upper.arp.mode), 0, 4));
+    common[0x19] = static_cast<std::uint8_t> (mapArpRateToBeatPattern (perf.upper.arp.rate));
+    common[0x1A] = static_cast<std::uint8_t> (clampByte (perf.upper.arp.range, 0, 3));
+    common[0x1B] = static_cast<std::uint8_t> (perf.upper.arp.hold ? 1 : 0);
+
+    std::vector<std::uint8_t> out;
+    const std::uint8_t commonAddr[4] { a3, a2, 0x00, 0x00 };
+    appendDt1Packet (out, deviceId, commonAddr, common.data(), common.size());
+
+    const auto encodePartHdr = [&] (std::uint8_t partAddr, const Patch& partPatch)
+    {
+        const std::array<std::uint8_t, 5> partBytes {
+            0,
+            static_cast<std::uint8_t> (clampByte (partPatch.partTranspose + 24, 0, 48)),
+            0,
+            static_cast<std::uint8_t> (clampByte (partPatch.patchGain, 0, 2)),
+            static_cast<std::uint8_t> (mapDelaySyncToHardware (partPatch.effects.delaySync))
+        };
+        const std::uint8_t addr[4] { a3, a2, partAddr, 0x00 };
+        appendDt1Packet (out, deviceId, addr, partBytes.data(), partBytes.size());
+    };
+    encodePartHdr (0x10, perf.upper);
+    encodePartHdr (0x11, perf.lower);
+
+    const auto upPkt = encodePatch (perf.upper, perf.name, format,
+                                    isUserPerf ? SlotKind::PerfUpper : SlotKind::TempUpper,
+                                    isUserPerf ? perfIdx : 0, deviceId, hardwareSplit);
+    const auto loPkt = encodePatch (perf.lower, perf.name, format,
+                                    isUserPerf ? SlotKind::PerfLower : SlotKind::TempLower,
+                                    isUserPerf ? perfIdx : 0, deviceId, hardwareSplit);
+    out.insert (out.end(), upPkt.begin(), upPkt.end());
+    out.insert (out.end(), loPkt.begin(), loPkt.end());
+    return out;
+}
+
 ParseResult parseStream (const std::uint8_t* data, std::size_t size, bool strictChecksum)
 {
     ParseResult result;
@@ -827,9 +931,19 @@ ParseResult parseStream (const std::uint8_t* data, std::size_t size, bool strict
                 {
                     const int off = startOff + static_cast<int> (k);
                     const std::uint8_t v = payload[k] & 0x7Fu;
+                    if (off >= 0x00 && off <= 0x0F)
+                    {
+                        ov.rawName[static_cast<std::size_t> (off)] = (v >= 0x20 && v <= 0x7D) ? static_cast<char> (v) : ' ';
+                        ov.hasName = true;
+                        continue;
+                    }
                     switch (off)
                     {
-                        case 0x15: ov.arpDest = v; break;
+                        case 0x10: ov.keyMode = clampByte (v, 0, 2); break;
+                        case 0x11: ov.splitPoint = clampByte (v, 0, 127); break;
+                        case 0x13: ov.partDetune = clampByte (static_cast<int> (v) - 50, -50, 50); break;
+                        case 0x15: ov.arpDest = clampByte (v, 0, 2); break;
+                        case 0x16: ov.voiceAssign = clampByte (v, 0, 4); break;
                         case 0x17: ov.arpOn = v != 0; break;
                         case 0x18: ov.arpMode = v; break;
                         case 0x19: ov.arpBeatPattern = v; break;
@@ -846,18 +960,21 @@ ParseResult parseStream (const std::uint8_t* data, std::size_t size, bool strict
                 for (std::size_t k = 0; k < payloadLen; ++k)
                 {
                     const int off = static_cast<int> (a0) + static_cast<int> (k);
-                    if (off == 0x04)
+                    const int val = static_cast<int> (payload[k] & 0x7Fu);
+                    if (off == 0x01)
                     {
-                        if (isLower)
-                        {
-                            ov.hasLowerDelaySync = true;
-                            ov.lowerDelaySync = payload[k] & 0x7Fu;
-                        }
-                        else
-                        {
-                            ov.hasUpperDelaySync = true;
-                            ov.upperDelaySync = payload[k] & 0x7Fu;
-                        }
+                        if (isLower) { ov.hasLowerTranspose = true; ov.lowerTranspose = val; }
+                        else { ov.hasUpperTranspose = true; ov.upperTranspose = val; }
+                    }
+                    else if (off == 0x03)
+                    {
+                        if (isLower) { ov.hasLowerGain = true; ov.lowerGain = val; }
+                        else { ov.hasUpperGain = true; ov.upperGain = val; }
+                    }
+                    else if (off == 0x04)
+                    {
+                        if (isLower) { ov.hasLowerDelaySync = true; ov.lowerDelaySync = val; }
+                        else { ov.hasUpperDelaySync = true; ov.upperDelaySync = val; }
                     }
                 }
             }
@@ -929,6 +1046,56 @@ ParseResult parseStream (const std::uint8_t* data, std::size_t size, bool strict
                 overlay = &it->second;
         }
         result.patches.push_back (decodeSlotBuffer (*buf, overlay));
+    }
+
+    // Assemble PerformanceRecords pairing Common headers with decoded Upper/Lower patches.
+    for (const auto& [perfKey, ov] : perfOverlays)
+    {
+        if (! ov.hasCommon)
+            continue;
+        PerformanceRecord prec;
+        prec.slotIndex = perfKey;
+        if (ov.hasName)
+        {
+            std::string pName (ov.rawName.begin(), ov.rawName.end());
+            while (! pName.empty() && pName.back() == ' ')
+                pName.pop_back();
+            prec.performance.name = pName.empty() ? "Init Perf" : pName;
+        }
+        prec.performance.keyMode = static_cast<KeyMode> (clampByte (ov.keyMode, 0, 2));
+        prec.performance.splitPoint = clampByte (ov.splitPoint, 0, 127);
+        prec.performance.partDetune = clampByte (ov.partDetune, -50, 50);
+        prec.performance.voiceAssign = static_cast<VoiceAssign> (clampByte (ov.voiceAssign, 0, 4));
+        prec.performance.arpDestination = static_cast<ArpDestination> (clampByte (ov.arpDest, 0, 2));
+
+        const SlotKind upKind = perfKey < 0 ? SlotKind::TempUpper : SlotKind::PerfUpper;
+        const SlotKind loKind = perfKey < 0 ? SlotKind::TempLower : SlotKind::PerfLower;
+        const int idxMatch = perfKey < 0 ? 0 : perfKey;
+        bool hasUp = false, hasLo = false;
+        for (const auto& rec : result.patches)
+        {
+            if (rec.slotIndex != idxMatch)
+                continue;
+            if (rec.slotKind == upKind)
+            {
+                prec.performance.upper = rec.patch;
+                prec.detectedFormat = rec.detectedFormat;
+                prec.checksumErrors = prec.checksumErrors || rec.warnings.checksumErrors;
+                if (! ov.hasName)
+                    prec.performance.name = rec.name;
+                hasUp = true;
+            }
+            else if (rec.slotKind == loKind)
+            {
+                prec.performance.lower = rec.patch;
+                if (rec.detectedFormat == Format::JP8080)
+                    prec.detectedFormat = Format::JP8080;
+                prec.checksumErrors = prec.checksumErrors || rec.warnings.checksumErrors;
+                hasLo = true;
+            }
+        }
+        if (hasUp || hasLo)
+            result.performances.push_back (std::move (prec));
     }
 
     return result;

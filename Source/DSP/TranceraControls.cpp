@@ -62,6 +62,8 @@ int* field (Patch& p, int control) noexcept
         case kAftertouchLfo2: return &p.aftertouchLfo2;
         case kUnisonSpread: return &p.unisonSpread;
         case kDelaySync: return &p.effects.delaySync;
+        case kPartTranspose: return &p.partTranspose;
+        case kPatchGain: return &p.patchGain;
         default: return nullptr;
     }
 }
@@ -135,6 +137,36 @@ int controlValue (const Patch& patch, int control) noexcept
         case kArpHold: return p.arp.hold ? 1 : 0;
         case kLfo1Sync: return p.lfo1.sync ? 1 : 0;
         case kLfo1Retrig: return p.lfo1.retrig ? 1 : 0;
+        default: return 0;
+    }
+}
+
+void applyPerformanceControl (Performance& perf, int control, int value) noexcept
+{
+    if (control < 0 || control >= kPerfControlCount)
+        return;
+    const ControlInfo& info = kPerformanceControls[static_cast<std::size_t> (control)];
+    const int v = std::clamp (value, info.min, info.max);
+    switch (control)
+    {
+        case kKeyMode: perf.keyMode = static_cast<KeyMode> (v); break;
+        case kSplitPoint: perf.splitPoint = v; break;
+        case kPartDetune: perf.partDetune = v; break;
+        case kVoiceAssign: perf.voiceAssign = static_cast<VoiceAssign> (v); break;
+        case kArpDestination: perf.arpDestination = static_cast<ArpDestination> (v); break;
+        default: break;
+    }
+}
+
+int performanceControlValue (const Performance& perf, int control) noexcept
+{
+    switch (control)
+    {
+        case kKeyMode: return static_cast<int> (perf.keyMode);
+        case kSplitPoint: return perf.splitPoint;
+        case kPartDetune: return perf.partDetune;
+        case kVoiceAssign: return static_cast<int> (perf.voiceAssign);
+        case kArpDestination: return static_cast<int> (perf.arpDestination);
         default: return 0;
     }
 }
