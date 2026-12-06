@@ -20,8 +20,11 @@ if(TRANCERA_ENABLE_SANITIZERS)
     add_link_options(-fsanitize=address,undefined,float-cast-overflow)
 endif()
 
+add_subdirectory(External/ProtocodusDSP)
+
 add_library(TranceraDSP STATIC Source/DSP/TranceraEngine.cpp Source/DSP/TranceraControls.cpp Source/DSP/TranceraSysEx.cpp)
 target_include_directories(TranceraDSP PUBLIC Source/DSP)
+target_link_libraries(TranceraDSP PUBLIC Protocodus::DSP)
 target_compile_options(TranceraDSP PRIVATE -Wall -Wextra -Wpedantic -Wshadow)
 
 add_executable(TranceraTests Tests/EngineTests.cpp)

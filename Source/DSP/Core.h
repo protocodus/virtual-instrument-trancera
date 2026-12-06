@@ -2,6 +2,8 @@
 // free of allocation, locks and I/O once Engine::prepare has run.
 #pragma once
 
+#include "ProtocodusDSP/Math/Builtins.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -11,22 +13,12 @@ namespace trancera
 {
 #if defined(__clang__) || defined(__GNUC__)
 #define TRANCERA_FORCE_INLINE __attribute__((always_inline)) inline
-TRANCERA_FORCE_INLINE double fastAbs (double x) noexcept { return __builtin_fabs (x); }
-TRANCERA_FORCE_INLINE double fastFloor (double x) noexcept { return __builtin_floor (x); }
-TRANCERA_FORCE_INLINE double fastSqrt (double x) noexcept
-{
-#if defined(__has_builtin) && __has_builtin(__builtin_elementwise_sqrt)
-    return __builtin_elementwise_sqrt (x);
-#else
-    return __builtin_sqrt (x);
-#endif
-}
 #else
 #define TRANCERA_FORCE_INLINE inline
-inline double fastAbs (double x) noexcept { return std::abs (x); }
-inline double fastFloor (double x) noexcept { return std::floor (x); }
-inline double fastSqrt (double x) noexcept { return std::sqrt (x); }
 #endif
+TRANCERA_FORCE_INLINE double fastAbs (double x) noexcept { return protocodus::dsp::math::Abs (x); }
+TRANCERA_FORCE_INLINE double fastFloor (double x) noexcept { return protocodus::dsp::math::Floor (x); }
+TRANCERA_FORCE_INLINE double fastSqrt (double x) noexcept { return protocodus::dsp::math::Sqrt (x); }
 
 inline constexpr std::int64_t abs64 (std::int64_t x) noexcept { return x < 0 ? -x : x; }
 
