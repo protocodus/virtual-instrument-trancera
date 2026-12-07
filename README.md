@@ -59,6 +59,7 @@ The signal path is `OSC 1 + OSC 2 (sync, ring, X-mod) -> filter -> amp -> tone c
 
 | Version | Change |
 | --- | --- |
+| 0.9.11 | Adopted `ProtocodusDSP` v0.25.0 (`8fb96c4`): replaced Distortion `logCosh` ADAA1 in `Effects.h` with `AdaaTable<1024>` + `Adaa1Pair`, and `Resampler.h` with fixed-storage `WindowedSincResampler<128, 512>` (preserving 24-bit Q23 JP-8000 paths). |
 | 0.9.10 | Adopted `ProtocodusDSP` v0.24.0 (`de0a955`): replaced local `Oversampling.h`, `Double2`/`Int32x4`/`Float4` SIMD structs, `<complex>`, and all `<cmath>`/`std::` libm/rounding calls in `Source/DSP/` with `LinearPhaseDownsampler8x`, `Simd.h`, `Complex.h`, `Builtins.h`, and `FastMath.h` (null-tested across all 15 demos: 12 bit-identical, 3 within 1 LSB / −198.6 dBFS). |
 | 0.9.6 | Exposed live modulation output getters on `Engine` (`lfo1Output()`, `lfo2Output()`, `filterEnvOutput()`, `ampEnvOutput()`) powering rear-panel CV outputs and an expanded 12-input / 4-output Rack CV modulation matrix. |
 | 0.9.5 | Added JP-8080 OSC 2 `Noise` (`Wave2::Noise`, native `0x21 = 3` in SysEx without fallback warnings), 15-division host tempo-synced `LFO 1 Sync` and `LFO 1 Retrig` (`72` controls, `70` automatable), plus dynamic OSC 1 control labels and machined Cobalt Studio chassis polish on the Rack panel. |

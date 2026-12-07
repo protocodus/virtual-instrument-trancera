@@ -4,6 +4,7 @@
 #include "Core.h"
 #include "TranceraPatch.h"
 #include "Mapping.h"
+#include "ProtocodusDSP/Waveshapers/AdaaShaper.h"
 
 #include <array>
 #include <vector>
@@ -544,6 +545,12 @@ private:
 class Chorus
 {
 public:
+    Chorus() noexcept
+    {
+        distTable_.Build ([] (double x) noexcept { return protocodus::dsp::math::Tanh (x); }, -12.0, 12.0);
+        distAdaa_.Reset (distTable_, 0.0);
+    }
+
     void setMonoOutput (bool mono) noexcept { monoOutput_ = mono; }
 
     void reset() noexcept
@@ -553,7 +560,7 @@ public:
         phase_ = 0;
         lpIn_ = fbLp_ = wetL_ = wetR_ = 0;
         dcAcc_ = 0;
-        distHpL_ = distHpR_ = distLpL_ = distLpR_ = distDcL_ = distDcR_ = distPrevWL_ = distPrevWR_ = 0.0;
+        resetDistortionState();
         pendingType_ = type_;
         typeFade_ = 256;
         fadeState_ = FadeState::Idle;
@@ -572,7 +579,7 @@ public:
             phase_ = 0;
             lpIn_ = fbLp_ = wetL_ = wetR_ = 0;
             dcAcc_ = 0;
-            distHpL_ = distHpR_ = distLpL_ = distLpR_ = distDcL_ = distDcR_ = distPrevWL_ = distPrevWR_ = 0.0;
+            resetDistortionState();
             typeFade_ = 256;
             fadeState_ = FadeState::Idle;
             fresh_ = false;
@@ -587,7 +594,7 @@ public:
                 phase_ = 0;
                 lpIn_ = fbLp_ = 0;
                 dcAcc_ = 0;
-                distHpL_ = distHpR_ = distLpL_ = distLpR_ = distDcL_ = distDcR_ = distPrevWL_ = distPrevWR_ = 0.0;
+                resetDistortionState();
                 typeFade_ = 256;
                 fadeState_ = FadeState::Idle;
             }
@@ -639,7 +646,7 @@ public:
                 phase_ = 0;
                 lpIn_ = fbLp_ = wetL_ = wetR_ = 0;
                 dcAcc_ = 0;
-                distHpL_ = distHpR_ = distLpL_ = distLpR_ = distDcL_ = distDcR_ = distPrevWL_ = distPrevWR_ = 0.0;
+                resetDistortionState();
                 typeFade_ = 0;
                 fadeState_ = FadeState::FadeIn;
             }
@@ -657,14 +664,13 @@ public:
 
         if (type_ == ChorusType::Distortion)
         {
-            const Q23 dL = processDistortionChannel (dry.l, distHpL_, distLpL_, distDcL_, distPrevWL_);
-            const Q23 dR = processDistortionChannel (dry.r, distHpR_, distLpR_, distDcR_, distPrevWR_);
+            const StereoQ23 d = processDistortionStereo (dry);
             if (fadeState_ == FadeState::Idle)
-                return { sat24 (mul8 (dL, 116, 7)), sat24 (mul8 (dR, 116, 7)) };
+                return { sat24 (mul8 (d.l, 116, 7)), sat24 (mul8 (d.r, 116, 7)) };
             const Q23 wL = static_cast<Q23> ((static_cast<std::int64_t> (dry.l) * (256 - typeFade_)
-                                              + static_cast<std::int64_t> (dL) * typeFade_) >> 8);
+                                              + static_cast<std::int64_t> (d.l) * typeFade_) >> 8);
             const Q23 wR = static_cast<Q23> ((static_cast<std::int64_t> (dry.r) * (256 - typeFade_)
-                                              + static_cast<std::int64_t> (dR) * typeFade_) >> 8);
+                                              + static_cast<std::int64_t> (d.r) * typeFade_) >> 8);
             return { sat24 (mul8 (wL, 116, 7)), sat24 (mul8 (wR, 116, 7)) };
         }
 
@@ -734,21 +740,12 @@ public:
 
         if (type_ == ChorusType::Distortion)
         {
-            double hpL = distHpL_, hpR = distHpR_;
-            double lpL = distLpL_, lpR = distLpR_;
-            double dcL = distDcL_, dcR = distDcR_;
-            double prevWL = distPrevWL_, prevWR = distPrevWR_;
             for (; i < n; ++i)
             {
-                const Q23 dL = processDistortionChannel (bufL[i], hpL, lpL, dcL, prevWL);
-                const Q23 dR = processDistortionChannel (bufR[i], hpR, lpR, dcR, prevWR);
-                bufL[i] = sat24 (mul8 (dL, 116, 7));
-                bufR[i] = sat24 (mul8 (dR, 116, 7));
+                const StereoQ23 d = processDistortionStereo ({ bufL[i], bufR[i] });
+                bufL[i] = sat24 (mul8 (d.l, 116, 7));
+                bufR[i] = sat24 (mul8 (d.r, 116, 7));
             }
-            distHpL_ = hpL; distHpR_ = hpR;
-            distLpL_ = lpL; distLpR_ = lpR;
-            distDcL_ = dcL; distDcR_ = dcR;
-            distPrevWL_ = prevWL; distPrevWR_ = prevWR;
             return;
         }
 
@@ -855,53 +852,77 @@ private:
         return table[idx];
     }
 
-    static double logCosh (double x) noexcept
+    void resetDistortionState() noexcept
     {
-        const double ax = fastAbs (x);
-        return ax + protocodus::dsp::math::Log1p (protocodus::dsp::math::Exp (-2.0 * ax)) - 0.6931471805599453;
+        distHpL_ = distHpR_ = distLpL_ = distLpR_ = distDcL_ = distDcR_ = 0.0;
+        distAdaa_.Reset (distTable_, 0.0);
+        distActive_ = false;
     }
 
-    TRANCERA_FORCE_INLINE Q23 processDistortionChannel (Q23 xQ23, double& hp, double& lp, double& dc, double& prevW) const noexcept
+    TRANCERA_FORCE_INLINE StereoQ23 processDistortionStereo (StereoQ23 dry) noexcept
     {
         if (distLvl_ <= 0)
         {
-            hp = lp = dc = prevW = 0.0;
-            return xQ23;
+            resetDistortionState();
+            return dry;
         }
-        const double x = fromQ23 (xQ23) * 12.0;
-        hp += 0.01975 * (x - hp);
-        if (fastAbs (hp) < 1e-24)
-            hp = 0.0;
+        const protocodus::dsp::math::Double2 x = protocodus::dsp::math::Double2::Of (
+            fromQ23 (dry.l) * 12.0, fromQ23 (dry.r) * 12.0);
+        distHpL_ += 0.01975 * (x[0] - distHpL_);
+        distHpR_ += 0.01975 * (x[1] - distHpR_);
+        if (fastAbs (distHpL_) < 1e-24)
+            distHpL_ = 0.0;
+        if (fastAbs (distHpR_) < 1e-24)
+            distHpR_ = 0.0;
 
         const double u = static_cast<double> (distLvl_) * (1.0 / static_cast<double> (kQ23One));
         const double hpMix = 1.0 - 0.75 * std::min (1.0, u * 1.4);
-        const double shaped = (x - hp) + hpMix * hp;
+        const double shapedL = (x[0] - distHpL_) + hpMix * distHpL_;
+        const double shapedR = (x[1] - distHpR_) + hpMix * distHpR_;
         const double mix = 1.0 - (1.0 - u) * (1.0 - u);
         const double drive = 1.0 + u * (2.5 + 11.5 * u);
-        const double w = shaped * drive;
+        const double wL = shapedL * drive;
+        const double wR = shapedR * drive;
         const double bias = 0.14 * u;
-        const double v = (w >= 0.0 ? w * 1.12 : w * 0.88) + bias;
-        const double vp = (prevW >= 0.0 ? prevW * 1.12 : prevW * 0.88) + bias;
-        const double dv = v - vp;
-        const double adaa = fastAbs (dv) < 1.0e-5
-                                ? protocodus::dsp::math::Tanh (0.5 * (v + vp))
-                                : (logCosh (v) - logCosh (vp)) / dv;
-        prevW = w;
-        const double sat = adaa - protocodus::dsp::math::Tanh (bias);
+        if (! distActive_)
+        {
+            distAdaa_.Reset (distTable_, bias);
+            distActive_ = true;
+        }
+        const protocodus::dsp::math::Double2 v = protocodus::dsp::math::Double2::Of (
+            (wL >= 0.0 ? wL * 1.12 : wL * 0.88) + bias,
+            (wR >= 0.0 ? wR * 1.12 : wR * 0.88) + bias);
+        const protocodus::dsp::math::Double2 adaa = distAdaa_.Process (distTable_, v, 0.0);
+        const double biasOffset = distTable_.Value (bias);
+        const double satL = adaa[0] - biasOffset;
+        const double satR = adaa[1] - biasOffset;
 
         const double makeup = 0.80 - 0.20 * u;
-        lp += 0.54325 * (sat * makeup - lp);
-        if (fastAbs (lp) < 1e-24)
-            lp = 0.0;
-        dc += 0.001708 * (lp - dc);
-        if (fastAbs (dc) < 1e-24)
-            dc = 0.0;
+        distLpL_ += 0.54325 * (satL * makeup - distLpL_);
+        distLpR_ += 0.54325 * (satR * makeup - distLpR_);
+        if (fastAbs (distLpL_) < 1e-24)
+            distLpL_ = 0.0;
+        if (fastAbs (distLpR_) < 1e-24)
+            distLpR_ = 0.0;
+        distDcL_ += 0.001708 * (distLpL_ - distDcL_);
+        distDcR_ += 0.001708 * (distLpR_ - distDcR_);
+        if (fastAbs (distDcL_) < 1e-24)
+            distDcL_ = 0.0;
+        if (fastAbs (distDcR_) < 1e-24)
+            distDcR_ = 0.0;
 
-        const double wetCh = (lp - dc) * (1.0 / 12.0);
-        const double dryCh = fromQ23 (xQ23);
-        const double outCh = dryCh + mix * (wetCh - dryCh);
-        const double scaled = std::clamp (outCh, -1.0, 1.0) * static_cast<double> (kQ23Max);
-        return sat24 (static_cast<std::int32_t> (scaled + (scaled >= 0.0 ? 0.5 : -0.5)));
+        const double wetL = (distLpL_ - distDcL_) * (1.0 / 12.0);
+        const double wetR = (distLpR_ - distDcR_) * (1.0 / 12.0);
+        const double dryL = fromQ23 (dry.l);
+        const double dryR = fromQ23 (dry.r);
+        const double outL = dryL + mix * (wetL - dryL);
+        const double outR = dryR + mix * (wetR - dryR);
+        const double scaledL = std::clamp (outL, -1.0, 1.0) * static_cast<double> (kQ23Max);
+        const double scaledR = std::clamp (outR, -1.0, 1.0) * static_cast<double> (kQ23Max);
+        return {
+            sat24 (static_cast<std::int32_t> (scaledL + (scaledL >= 0.0 ? 0.5 : -0.5))),
+            sat24 (static_cast<std::int32_t> (scaledR + (scaledR >= 0.0 ? 0.5 : -0.5)))
+        };
     }
 
     static TRANCERA_FORCE_INLINE Q23 readQ23At (const std::uint16_t* buf, int write, std::int32_t delayQ16) noexcept
@@ -932,7 +953,10 @@ private:
     Q23 lpIn_ { 0 }, fbLp_ { 0 }, wetL_ { 0 }, wetR_ { 0 };
     std::int64_t dcAcc_ { 0 };
     double distHpL_ { 0.0 }, distHpR_ { 0.0 }, distLpL_ { 0.0 }, distLpR_ { 0.0 };
-    double distDcL_ { 0.0 }, distDcR_ { 0.0 }, distPrevWL_ { 0.0 }, distPrevWR_ { 0.0 };
+    double distDcL_ { 0.0 }, distDcR_ { 0.0 };
+    protocodus::dsp::waveshapers::AdaaTable<1024> distTable_ {};
+    protocodus::dsp::waveshapers::Adaa1Pair distAdaa_ {};
+    bool distActive_ { false };
     bool lvlMoving_ { false }, fresh_ { true }, monoOutput_ { false };
 };
 } // namespace trancera
