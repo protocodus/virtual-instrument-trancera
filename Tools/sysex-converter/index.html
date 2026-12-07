@@ -174,6 +174,19 @@ tr.details-row td { background: rgba(7, 11, 20, 0.72); padding: 10px 12px; }
 }
 .param-item { display: flex; justify-content: space-between; color: var(--muted); }
 .param-item span:last-child { color: var(--text); }
+.py-bar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; gap: 10px; }
+.py-pre {
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(14, 22, 40, 0.9);
+  border: 1px solid var(--border);
+  color: var(--teal);
+  font-family: var(--mono);
+  font-size: 11px;
+  white-space: pre-wrap;
+  overflow-x: auto;
+}
 .empty { padding: 28px 12px; text-align: center; color: var(--muted); }
 .hidden { display: none; }
 .midi-bar {
@@ -194,14 +207,14 @@ tr.details-row td { background: rgba(7, 11, 20, 0.72); padding: 10px 12px; }
   <header>
     <div>
       <h1><span>Trancera</span> SysEx &harr; .repatch Converter</h1>
-      <div class="subtitle">Offline Roland JP-8000 / JP-8080 DT1 (.syx, .mid) &harr; Reason Trancera (.repatch) converter &mdash; runs locally in your browser.</div>
+      <div class="subtitle">Offline Roland JP-8000 / JP-8080 DT1 (.syx, .mid) &harr; Reason Trancera 0.9.9 (.repatch) &mdash; runs locally in your browser.</div>
     </div>
     <span class="badge-local">100% Offline &middot; Zero Uploads</span>
   </header>
 
   <div id="dropzone" class="dropzone" tabindex="0">
     <strong>Drop .syx, .mid, or .repatch files here</strong>
-    <small>Supports single-patch dumps, 242+6 split JP-8080 dumps, 128-patch User Banks (U:A11&ndash;U:B88), Performances, Standard MIDI (.mid) dumps, and multiple Trancera .repatch files.</small>
+    <small>Supports single-patch dumps, 242+6 split JP-8080 dumps, 128-patch User Banks (U:A11&ndash;U:B88), Dual/Split Performances (P:11&ndash;P:88), Standard MIDI (.mid) dumps, and 0.9.9 .repatch files.</small>
     <input id="fileInput" type="file" multiple accept=".syx,.mid,.midi,.repatch,.xml" class="hidden">
     <button type="button" class="btn" id="pickBtn">Choose Files&hellip;</button>
   </div>
@@ -221,9 +234,9 @@ tr.details-row td { background: rgba(7, 11, 20, 0.72); padding: 10px 12px; }
           </select>
         </label>
         <label class="field">Device Version
-          <input id="optVersion" type="text" value="0.9.6d1" style="width:76px; font-family:var(--mono)">
+          <input id="optVersion" type="text" value="0.9.9f2" style="width:76px; font-family:var(--mono)">
         </label>
-        <label class="field"><input id="optAllParts" type="checkbox"> Include Lower Perf Parts</label>
+        <label class="field"><input id="optAllParts" type="checkbox"> Split Perf Parts</label>
         <label class="field"><input id="optLenient" type="checkbox"> Ignore Checksum Errors</label>
       </div>
       <div class="opts">
@@ -231,7 +244,7 @@ tr.details-row td { background: rgba(7, 11, 20, 0.72); padding: 10px 12px; }
         <button type="button" class="btn btn-primary" id="downloadZipBtn" disabled>Download All (.zip)</button>
       </div>
     </div>
-    <div id="syxSummary" class="summary">Load a .syx or .mid file to decode JP-8000 / JP-8080 patches.</div>
+    <div id="syxSummary" class="summary">Load a .syx or .mid file to decode JP-8000 / JP-8080 patches and performances.</div>
     <div id="syxTableWrap"></div>
   </section>
 
@@ -247,9 +260,11 @@ tr.details-row td { background: rgba(7, 11, 20, 0.72); padding: 10px 12px; }
         </label>
         <label class="field">Destination
           <select id="optSlotMode">
-            <option value="auto" selected>Auto (Temp for 1, Bank for 2+)</option>
+            <option value="auto" selected>Auto (Single &rarr; Temp/Bank, Dual/Split &rarr; Perf)</option>
             <option value="temp">Temp Upper (01 00 40 00)</option>
             <option value="bank">User Bank (U:A11..U:B88)</option>
+            <option value="perf-temp">Temp Performance (01 00 xx)</option>
+            <option value="perf-bank">Performance Bank (P:11..P:88)</option>
           </select>
         </label>
         <label class="field">Device ID
@@ -276,7 +291,7 @@ tr.details-row td { background: rgba(7, 11, 20, 0.72); padding: 10px 12px; }
 (() => {
   'use strict';
 
-  // Exact copy of TranceraControls.h kControls[0..71]: [id, name, min, max, initial, steps]
+  // Exact copy of TranceraControls.h kControls[0..73]: [id, name, min, max, initial, steps]
   const CONTROLS = [
     ['osc1_wave', 'Osc 1 Wave', 0, 6, 0, 7],
     ['osc1_ctrl1', 'Osc 1 Control 1', 0, 127, 0, 0],
@@ -349,10 +364,26 @@ tr.details-row td { background: rgba(7, 11, 20, 0.72); padding: 10px 12px; }
     ['unison_spread', 'Unison Spread', 0, 100, 0, 0],
     ['delay_sync', 'Delay Sync', 0, 11, 0, 12],
     ['lfo1_sync', 'LFO 1 Sync', 0, 1, 0, 2],
-    ['lfo1_retrig', 'LFO 1 Retrig', 0, 1, 0, 2]
+    ['lfo1_retrig', 'LFO 1 Retrig', 0, 1, 0, 2],
+    ['part_transpose', 'Part Pitch', -24, 24, 0, 0],
+    ['patch_gain', 'Part Gain', 0, 2, 0, 3]
   ];
+  const PERF_CONTROLS = [
+    ['key_mode', 'Key Mode', 0, 2, 0, 3],
+    ['split_point', 'Split Point', 0, 127, 60, 0],
+    ['part_detune', 'Part Detune', -50, 50, 0, 0],
+    ['voice_assign', 'Voice Assign', 0, 4, 2, 5],
+    ['arp_dest', 'Arp Destination', 0, 2, 0, 3]
+  ];
+  const GLOBAL_IDS = new Set([
+    'bend_range', 'arp', 'arp_mode', 'arp_range', 'arp_rate',
+    'arp_gate', 'arp_hold', 'aftertouch_cutoff', 'aftertouch_lfo2'
+  ]);
+  const PER_PART_CONTROLS = CONTROLS.filter(c => !GLOBAL_IDS.has(c[0]));
   const CTRL_BY_ID = Object.fromEntries(CONTROLS.map((c, idx) => [c[0], { id: c[0], name: c[1], min: c[2], max: c[3], initial: c[4], steps: c[5], idx }]));
+  const PERF_BY_ID = Object.fromEntries(PERF_CONTROLS.map((c, idx) => [c[0], { id: c[0], name: c[1], min: c[2], max: c[3], initial: c[4], steps: c[5], idx }]));
   const WAVE1_NAMES = ['Super Saw', 'Tri Mod', 'Noise', 'Feedback', 'Square', 'Saw', 'Triangle'];
+  const KEY_MODES = ['Single', 'Dual', 'Split'];
   const KB_BYTES = 239, RACK_BYTES = 248, SPLIT_LIMIT = 242;
   const VM_FIELDS = [
     'lfo1Rate','lfo1Fade','lfo2Rate','xmod','balance','pitchLfo','pitchLfo2','pitchEnvDepth','pitchAttack','pitchDecay',
@@ -407,13 +438,30 @@ tr.details-row td { background: rgba(7, 11, 20, 0.72); padding: 10px 12px; }
     obj.velMatrix = null;
     return obj;
   }
+  function defaultPerformance() {
+    return {
+      key_mode: 0,
+      split_point: 60,
+      part_detune: 0,
+      voice_assign: 2,
+      arp_dest: 0,
+      upper: defaultControls(),
+      lower: defaultControls(),
+      analog_color: 1
+    };
+  }
+  function cloneControls(c) {
+    return { ...c, velMatrix: c.velMatrix ? { ...c.velMatrix } : null };
+  }
   function formatSlotLabel(kind, idx) {
     const oct = (i) => { const c = clamp(i, 0, 63); return String(Math.floor(c / 8) + 1) + String((c % 8) + 1); };
     if (kind === 'TempUpper') return 'Temp Upper';
     if (kind === 'TempLower') return 'Temp Lower';
+    if (kind === 'TempPerf') return 'Temp Perf';
     if (kind === 'UserPatch') { const c = clamp(idx, 0, 127); return 'U-' + (c < 64 ? 'A' : 'B') + oct(c & 63); }
     if (kind === 'PerfUpper') return 'P-' + oct(idx) + ' Upper';
     if (kind === 'PerfLower') return 'P-' + oct(idx) + ' Lower';
+    if (kind === 'Perf') return 'P-' + oct(idx);
     return 'Temp Upper';
   }
 
@@ -476,11 +524,13 @@ tr.details-row td { background: rgba(7, 11, 20, 0.72); padding: 10px 12px; }
   }
 
   function mapBeatToRate(pat) { return [0, 2, 3, 4, 5, 7][pat] ?? 5; }
+  function mapRateToBeat(rate) { return [0, 2, 1, 2, 3, 4, 4, 5][rate] ?? 4; }
   function mapHwDelaySync(hw) { const t = [0, 3, 4, 5, 6, 7, 8, 9, 10, 10, 11]; return hw < 0 ? 0 : hw >= t.length ? 11 : t[hw]; }
+  function mapDelaySyncToHw(sync) { const t = [0, 0, 1, 1, 2, 3, 4, 5, 6, 7, 8, 10]; return sync < 0 ? 0 : sync >= t.length ? 10 : t[sync]; }
 
   function parseStream(rawBytes, strictChecksum = true) {
     const data = extractSysExFromMidi(rawBytes);
-    const result = { patches: [], messagesParsed: 0, badChecksums: 0, ignoredMessages: 0 };
+    const result = { patches: [], performances: [], messagesParsed: 0, badChecksums: 0, ignoredMessages: 0 };
     const slotMap = new Map();
     const perfOverlays = new Map();
     let orderCounter = 0;
@@ -529,7 +579,27 @@ tr.details-row td { background: rgba(7, 11, 20, 0.72); padding: 10px 12px; }
       const handlePerf = (perfKey) => {
         let ov = perfOverlays.get(perfKey);
         if (!ov) {
-          ov = { hasCommon: false, arpDest: 0, arpOn: false, arpMode: 0, arpBeat: 4, arpRange: 0, arpHold: false, hasUpSync: false, upSync: 0, hasLoSync: false, loSync: 0 };
+          ov = {
+            hasCommon: false,
+            rawName: new Uint8Array(16).fill(0x20),
+            hasName: false,
+            keyMode: 0,
+            splitPoint: 60,
+            partDetune: 0,
+            arpDest: 0,
+            voiceAssign: 2,
+            arpOn: false,
+            arpMode: 0,
+            arpBeat: 4,
+            arpRange: 0,
+            arpHold: false,
+            hasUpTranspose: false, upTranspose: 24,
+            hasUpGain: false, upGain: 0,
+            hasUpSync: false, upSync: 0,
+            hasLoTranspose: false, loTranspose: 24,
+            hasLoGain: false, loGain: 0,
+            hasLoSync: false, loSync: 0
+          };
           perfOverlays.set(perfKey, ov);
         }
         if (a1 <= 0x01) {
@@ -537,7 +607,14 @@ tr.details-row td { background: rgba(7, 11, 20, 0.72); padding: 10px 12px; }
           const off0 = linearOffset(a1, a0);
           for (let k = 0; k < pLen; k++) {
             const v = data[pStart + k] & 0x7f, off = off0 + k;
-            if (off === 0x15) ov.arpDest = v;
+            if (off >= 0 && off <= 0x0f) {
+              ov.rawName[off] = (v >= 0x20 && v <= 0x7d) ? v : 0x20;
+              ov.hasName = true;
+            } else if (off === 0x10) ov.keyMode = clamp(v, 0, 2);
+            else if (off === 0x11) ov.splitPoint = clamp(v, 0, 127);
+            else if (off === 0x13) ov.partDetune = clamp(v - 50, -50, 50);
+            else if (off === 0x15) ov.arpDest = clamp(v, 0, 2);
+            else if (off === 0x16) ov.voiceAssign = clamp(v, 0, 4);
             else if (off === 0x17) ov.arpOn = v !== 0;
             else if (off === 0x18) ov.arpMode = v;
             else if (off === 0x19) ov.arpBeat = v;
@@ -545,10 +622,18 @@ tr.details-row td { background: rgba(7, 11, 20, 0.72); padding: 10px 12px; }
             else if (off === 0x1b) ov.arpHold = v !== 0;
           }
         } else if (a1 === 0x10 || a1 === 0x11) {
+          const isLo = a1 === 0x11;
           for (let k = 0; k < pLen; k++) {
-            if (a0 + k === 0x04) {
-              if (a1 === 0x11) { ov.hasLoSync = true; ov.loSync = data[pStart + k] & 0x7f; }
-              else { ov.hasUpSync = true; ov.upSync = data[pStart + k] & 0x7f; }
+            const off = a0 + k, v = data[pStart + k] & 0x7f;
+            if (off === 0x01) {
+              if (isLo) { ov.hasLoTranspose = true; ov.loTranspose = v; }
+              else { ov.hasUpTranspose = true; ov.upTranspose = v; }
+            } else if (off === 0x03) {
+              if (isLo) { ov.hasLoGain = true; ov.loGain = v; }
+              else { ov.hasUpGain = true; ov.upGain = v; }
+            } else if (off === 0x04) {
+              if (isLo) { ov.hasLoSync = true; ov.loSync = v; }
+              else { ov.hasUpSync = true; ov.upSync = v; }
             }
           }
         } else if ((a1 & 0xfe) === 0x40 || (a1 & 0xfe) === 0x42) {
@@ -681,6 +766,10 @@ tr.details-row td { background: rgba(7, 11, 20, 0.72); padding: 10px 12px; }
         }
         if (isLo && ov.hasLoSync) ctrl.delay_sync = mapHwDelaySync(ov.loSync);
         else if (!isLo && ov.hasUpSync) ctrl.delay_sync = mapHwDelaySync(ov.upSync);
+        if (isLo && ov.hasLoTranspose) ctrl.part_transpose = clamp(ov.loTranspose - 24, -24, 24);
+        else if (!isLo && ov.hasUpTranspose) ctrl.part_transpose = clamp(ov.upTranspose - 24, -24, 24);
+        if (isLo && ov.hasLoGain) ctrl.patch_gain = clamp(ov.loGain, 0, 2);
+        else if (!isLo && ov.hasUpGain) ctrl.patch_gain = clamp(ov.upGain, 0, 2);
       }
 
       result.patches.push({
@@ -691,6 +780,55 @@ tr.details-row td { background: rgba(7, 11, 20, 0.72); padding: 10px 12px; }
         detectedFormat: rackBytes ? 'JP-8080' : 'JP-8000',
         warnings: warn
       });
+    }
+
+    for (const [perfKey, ov] of perfOverlays.entries()) {
+      if (!ov.hasCommon) continue;
+      const perf = defaultPerformance();
+      perf.key_mode = ov.keyMode;
+      perf.split_point = ov.splitPoint;
+      perf.part_detune = ov.partDetune;
+      perf.voice_assign = ov.voiceAssign;
+      perf.arp_dest = ov.arpDest;
+      let pName = 'Init Perf';
+      if (ov.hasName) {
+        let s = '';
+        for (let i = 0; i < 16; i++) s += String.fromCharCode(ov.rawName[i]);
+        pName = s.replace(/ +$/, '') || 'Init Perf';
+      }
+      const upKind = perfKey < 0 ? 'TempUpper' : 'PerfUpper';
+      const loKind = perfKey < 0 ? 'TempLower' : 'PerfLower';
+      const idxMatch = perfKey < 0 ? 0 : perfKey;
+      let hasUp = false, hasLo = false, fmt = 'JP-8000', sumErr = false;
+      let hasVelMatrix = false, osc2Noise = false, distChorus = false;
+      for (const rec of result.patches) {
+        if (rec.slotIndex !== idxMatch) continue;
+        if (rec.slotKind === upKind) {
+          perf.upper = cloneControls(rec.ctrl);
+          fmt = rec.detectedFormat;
+          sumErr = sumErr || rec.warnings.checksumErrors;
+          hasVelMatrix = hasVelMatrix || rec.warnings.hasVelocityMatrix;
+          if (!ov.hasName) pName = rec.name;
+          hasUp = true;
+        } else if (rec.slotKind === loKind) {
+          perf.lower = cloneControls(rec.ctrl);
+          if (rec.detectedFormat === 'JP-8080') fmt = 'JP-8080';
+          sumErr = sumErr || rec.warnings.checksumErrors;
+          hasVelMatrix = hasVelMatrix || rec.warnings.hasVelocityMatrix;
+          hasLo = true;
+        }
+      }
+      if (hasUp || hasLo) {
+        if (hasUp && !hasLo) perf.lower = cloneControls(perf.upper);
+        result.performances.push({
+          slotIndex: perfKey,
+          slotKind: perfKey < 0 ? 'TempPerf' : 'Perf',
+          name: pName,
+          performance: perf,
+          detectedFormat: fmt,
+          warnings: { osc2NoiseMappedToTriangle: osc2Noise, distortionMappedToChorus: distChorus, hasVelocityMatrix: hasVelMatrix, checksumErrors: sumErr }
+        });
+      }
     }
     return result;
   }
@@ -714,8 +852,30 @@ tr.details-row td { background: rgba(7, 11, 20, 0.72); padding: 10px 12px; }
     return (!s || s === '-0') ? '0' : s;
   }
 
-  function encodeRepatchXml(rawCtrl, version, dacOn) {
-    const ctrl = bakeVelocityMatrix(rawCtrl);
+  function toPerformanceModel(perfOrCtrl) {
+    if (perfOrCtrl && perfOrCtrl.upper) {
+      return {
+        key_mode: perfOrCtrl.key_mode ?? 0,
+        split_point: perfOrCtrl.split_point ?? 60,
+        part_detune: perfOrCtrl.part_detune ?? 0,
+        voice_assign: perfOrCtrl.voice_assign ?? 2,
+        arp_dest: perfOrCtrl.arp_dest ?? 0,
+        upper: perfOrCtrl.upper,
+        lower: perfOrCtrl.lower || perfOrCtrl.upper,
+        analog_color: perfOrCtrl.analog_color ?? 1
+      };
+    }
+    const base = perfOrCtrl || defaultControls();
+    const p = defaultPerformance();
+    p.upper = base;
+    p.lower = base;
+    return p;
+  }
+
+  function encodeRepatchXml(perfOrCtrl, version, dacOn) {
+    const perf = toPerformanceModel(perfOrCtrl);
+    const up = bakeVelocityMatrix(perf.upper);
+    const lo = bakeVelocityMatrix(perf.key_mode === 0 ? perf.upper : perf.lower);
     const lines = [
       '<?xml version="1.0"?>',
       '<JukeboxPatch version="1.0">',
@@ -724,7 +884,13 @@ tr.details-row td { background: rgba(7, 11, 20, 0.72); padding: 10px 12px; }
       '    <Object name="custom_properties">'
     ];
     for (const c of CONTROLS) {
-      lines.push(`      <Value property="${c[0]}" type="number">${formatRepatchNum(c, ctrl[c[0]])}</Value>`);
+      lines.push(`      <Value property="${c[0]}" type="number">${formatRepatchNum(c, up[c[0]])}</Value>`);
+    }
+    for (const c of PERF_CONTROLS) {
+      lines.push(`      <Value property="${c[0]}" type="number">${formatRepatchNum(c, perf[c[0]])}</Value>`);
+    }
+    for (const c of PER_PART_CONTROLS) {
+      lines.push(`      <Value property="b_${c[0]}" type="number">${formatRepatchNum(c, lo[c[0]])}</Value>`);
     }
     lines.push(`      <Value property="analog_color" type="number">${dacOn ? '1' : '0'}</Value>`);
     lines.push('    </Object>', '  </Properties>', '</JukeboxPatch>', '');
@@ -732,8 +898,9 @@ tr.details-row td { background: rgba(7, 11, 20, 0.72); padding: 10px 12px; }
   }
 
   function decodeRepatchXml(xmlText) {
-    const ctrl = defaultControls();
+    const perf = defaultPerformance();
     let matched = 0;
+    let hasPartB = false;
     const re = /<Value\b([^>]*)>([\s\S]*?)<\/Value>/g;
     let m;
     while ((m = re.exec(xmlText)) !== null) {
@@ -741,17 +908,45 @@ tr.details-row td { background: rgba(7, 11, 20, 0.72); padding: 10px 12px; }
       const pm = /\bproperty="([^"]*)"/.exec(attrs);
       const tm = /\btype="([^"]*)"/.exec(attrs);
       if (!pm || (tm && tm[1] !== 'number')) continue;
-      const spec = CTRL_BY_ID[pm[1]];
-      if (!spec) continue;
+      const prop = pm[1];
       const num = Number(inner);
       if (!Number.isFinite(num)) continue;
-      ctrl[spec.id] = spec.steps > 0
-        ? spec.min + Math.floor(clamp(num, 0, spec.steps - 1) + 0.5)
-        : spec.min + Math.floor(clamp(num, 0, 1) * (spec.max - spec.min) + 0.5);
-      ctrl.bendDown = ctrl.bend_range;
-      matched++;
+      if (prop === 'analog_color') {
+        perf.analog_color = num >= 0.5 ? 1 : 0;
+        continue;
+      }
+      if (PERF_BY_ID[prop]) {
+        const spec = PERF_BY_ID[prop];
+        perf[spec.id] = spec.steps > 0
+          ? spec.min + Math.floor(clamp(num, 0, spec.steps - 1) + 0.5)
+          : spec.min + Math.floor(clamp(num, 0, 1) * (spec.max - spec.min) + 0.5);
+        matched++;
+        continue;
+      }
+      if (CTRL_BY_ID[prop]) {
+        const spec = CTRL_BY_ID[prop];
+        perf.upper[spec.id] = spec.steps > 0
+          ? spec.min + Math.floor(clamp(num, 0, spec.steps - 1) + 0.5)
+          : spec.min + Math.floor(clamp(num, 0, 1) * (spec.max - spec.min) + 0.5);
+        if (spec.id === 'bend_range') perf.upper.bendDown = perf.upper.bend_range;
+        matched++;
+        continue;
+      }
+      if (prop.startsWith('b_')) {
+        const baseId = prop.slice(2);
+        const spec = CTRL_BY_ID[baseId];
+        if (spec && !GLOBAL_IDS.has(baseId)) {
+          perf.lower[baseId] = spec.steps > 0
+            ? spec.min + Math.floor(clamp(num, 0, spec.steps - 1) + 0.5)
+            : spec.min + Math.floor(clamp(num, 0, 1) * (spec.max - spec.min) + 0.5);
+          if (baseId === 'bend_range') perf.lower.bendDown = perf.lower.bend_range;
+          hasPartB = true;
+          matched++;
+        }
+      }
     }
-    return matched > 0 ? ctrl : null;
+    if (!hasPartB) perf.lower = cloneControls(perf.upper);
+    return matched > 0 ? perf : null;
   }
 
   function writePatchBytes(ctrl, name, is8080) {
@@ -857,20 +1052,102 @@ tr.details-row td { background: rgba(7, 11, 20, 0.72); padding: 10px 12px; }
     return pkt;
   }
 
-  function encodePatch(ctrl, name, { is8080 = true, slot = 'temp', slotIndex = 0, devByte = 0x10, hardwareSplit = true } = {}) {
+  function patchBaseAddr(slot, slotIndex) {
+    if (slot === 'bank') return [0x02, slotIndex < 64 ? 0x00 : 0x01, (slotIndex & 63) * 2, 0x00];
+    if (slot === 'temp-lower') return [0x01, 0x00, 0x42, 0x00];
+    if (slot === 'perf-upper') return [0x03, clamp(slotIndex, 0, 63), 0x40, 0x00];
+    if (slot === 'perf-lower') return [0x03, clamp(slotIndex, 0, 63), 0x42, 0x00];
+    return [0x01, 0x00, 0x40, 0x00];
+  }
+
+  function encodePatch(ctrlOrPerf, name, { is8080 = true, slot = 'temp', slotIndex = 0, devByte = 0x10, hardwareSplit = true } = {}) {
+    const ctrl = ctrlOrPerf.upper ? ctrlOrPerf.upper : ctrlOrPerf;
     const payload = writePatchBytes(ctrl, name, is8080);
-    const addr = slot === 'bank'
-      ? [0x02, slotIndex < 64 ? 0x00 : 0x01, (slotIndex & 63) * 2, 0x00]
-      : [0x01, 0x00, 0x40, 0x00];
+    const addr = patchBaseAddr(slot, slotIndex);
     if (hardwareSplit && payload.length > SPLIT_LIMIT) {
       const p1 = makeDt1Packet(devByte, addr, payload, 0, SPLIT_LIMIT);
       const [hi, lo] = splitOffset(SPLIT_LIMIT);
       const p2 = makeDt1Packet(devByte, [addr[0], addr[1], addr[2] + hi, lo], payload, SPLIT_LIMIT, payload.length - SPLIT_LIMIT);
-      const both = new Uint8Array(p1.length + p2.length);
-      both.set(p1, 0); both.set(p2, p1.length);
       return [p1, p2];
     }
     return [makeDt1Packet(devByte, addr, payload, 0, payload.length)];
+  }
+
+  function encodePerformance(perfInput, name, { is8080 = true, slotIndex = -1, devByte = 0x10, hardwareSplit = true } = {}) {
+    const perf = toPerformanceModel(perfInput);
+    const isUserPerf = slotIndex >= 0;
+    const perfIdx = clamp(slotIndex, 0, 63);
+    const a3 = isUserPerf ? 0x03 : 0x01;
+    const a2 = isUserPerf ? perfIdx : 0x00;
+
+    const common = new Uint8Array(0x1c);
+    const clean = sanitizePatchName(name);
+    for (let i = 0; i < 16; i++) common[i] = i < clean.length ? clean.charCodeAt(i) : 0x20;
+    common[0x10] = clamp(perf.key_mode, 0, 2);
+    common[0x11] = clamp(perf.split_point, 0, 127);
+    common[0x12] = 0;
+    common[0x13] = clamp(perf.part_detune + 50, 0, 100);
+    common[0x14] = 0;
+    common[0x15] = clamp(perf.arp_dest, 0, 2);
+    common[0x16] = clamp(perf.voice_assign, 0, 4);
+    common[0x17] = perf.upper.arp ? 1 : 0;
+    common[0x18] = clamp(perf.upper.arp_mode, 0, 4);
+    common[0x19] = mapRateToBeat(perf.upper.arp_rate);
+    common[0x1a] = clamp(perf.upper.arp_range, 0, 3);
+    common[0x1b] = perf.upper.arp_hold ? 1 : 0;
+
+    const pkts = [makeDt1Packet(devByte, [a3, a2, 0x00, 0x00], common, 0, common.length)];
+    const mkHdr = (addr, part) => new Uint8Array([
+      0,
+      clamp(part.part_transpose + 24, 0, 48),
+      0,
+      clamp(part.patch_gain, 0, 2),
+      mapDelaySyncToHw(part.delay_sync)
+    ]);
+    pkts.push(makeDt1Packet(devByte, [a3, a2, 0x10, 0x00], mkHdr(0x10, perf.upper), 0, 5));
+    pkts.push(makeDt1Packet(devByte, [a3, a2, 0x11, 0x00], mkHdr(0x11, perf.lower), 0, 5));
+    pkts.push(...encodePatch(perf.upper, name, { is8080, slot: isUserPerf ? 'perf-upper' : 'temp', slotIndex: perfIdx, devByte, hardwareSplit }));
+    pkts.push(...encodePatch(perf.lower, name, { is8080, slot: isUserPerf ? 'perf-lower' : 'temp-lower', slotIndex: perfIdx, devByte, hardwareSplit }));
+    return pkts;
+  }
+
+  function escapePy(s) {
+    return s.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+  }
+  function formatPyDict(items, indent) {
+    if (!items.length) return 'dict()';
+    const parts = items.map(([k, v], i) => {
+      const br = (i > 0 && i % 6 === 0) ? `\n${indent}     ` : (i > 0 ? ' ' : '');
+      return `${br}${k}=${v}`;
+    });
+    return `dict(${parts.join(',')})`;
+  }
+  function formatPythonPreset(perfInput, name, { category = 'Vintage', tier = 'complex', inRoot = false, dacOn = true } = {}) {
+    const perf = toPerformanceModel(perfInput);
+    const up = bakeVelocityMatrix(perf.upper);
+    const lo = bakeVelocityMatrix(perf.lower);
+    const color = perfInput.analog_color !== undefined ? perfInput.analog_color : (dacOn ? 1 : 0);
+    if (perf.key_mode === 0) {
+      const items = [];
+      for (const c of CONTROLS) {
+        if (up[c[0]] !== c[4]) items.push([c[0], up[c[0]]]);
+      }
+      if (!color) items.push(['analog_color', 0]);
+      return `    ('${escapePy(category)}', '${escapePy(tier)}', '${escapePy(name)}', ${inRoot ? 'True' : 'False'}, ${formatPyDict(items, '        ')}),`;
+    }
+    const collectPerPart = (p) => PER_PART_CONTROLS.filter(c => p[c[0]] !== c[4]).map(c => [c[0], p[c[0]]]);
+    const isSplit = perf.key_mode === 2;
+    const kw = [];
+    if (isSplit) kw.push(`split_point=${perf.split_point}`);
+    if (perf.part_detune !== 0) kw.push(`part_detune=${perf.part_detune}`);
+    if (perf.voice_assign !== 2) kw.push(`voice_assign=${perf.voice_assign}`);
+    if (perf.arp_dest !== 0) kw.push(`arp_dest=${perf.arp_dest}`);
+    for (const c of CONTROLS) {
+      if (GLOBAL_IDS.has(c[0]) && up[c[0]] !== c[4]) kw.push(`${c[0]}=${up[c[0]]}`);
+    }
+    if (!color) kw.push('analog_color=0');
+    const kwStr = kw.length ? `,\n        ${kw.join(', ')}` : '';
+    return `    ('${escapePy(category)}', '${escapePy(tier)}', '${escapePy(name)}', ${inRoot ? 'True' : 'False'}, ${isSplit ? 'split' : 'dual'}(\n        ${formatPyDict(collectPerPart(up), '        ')},\n        ${formatPyDict(collectPerPart(lo), '        ')}${kwStr})),`;
   }
 
   // Zero-dependency IEEE CRC-32 & uncompressed Store ZIP generator
@@ -931,11 +1208,13 @@ tr.details-row td { background: rgba(7, 11, 20, 0.72); padding: 10px 12px; }
 
   // Expose codec API cleanly on window for automated parity verification and browser DOM UI
   window.TranceraSysExCodec = {
-    CONTROLS, parseStream, encodeRepatchXml, decodeRepatchXml, encodePatch, writePatchBytes, sanitizePatchName, formatSlotLabel
+    CONTROLS, PERF_CONTROLS, PER_PART_CONTROLS, GLOBAL_IDS,
+    parseStream, encodeRepatchXml, decodeRepatchXml, encodePatch, encodePerformance,
+    writePatchBytes, formatPythonPreset, sanitizePatchName, formatSlotLabel
   };
 
   // ---- UI wiring -----------------------------------------------------------
-  const state = { rawSyxFiles: [], parsed: null, repatchQueue: [], expandedIdx: -1, midiAccess: null };
+  const state = { rawSyxFiles: [], parsed: null, repatchQueue: [], expandedIdx: -1, expandedRepIdx: -1, midiAccess: null };
   const $ = (id) => document.getElementById(id);
 
   function switchTab(which) {
@@ -951,10 +1230,11 @@ tr.details-row td { background: rgba(7, 11, 20, 0.72); padding: 10px 12px; }
   function reparseSyx() {
     if (!state.rawSyxFiles.length) { state.parsed = null; renderSyxTable(); return; }
     const strict = !$('optLenient').checked;
-    const combined = { patches: [], messagesParsed: 0, badChecksums: 0, ignoredMessages: 0 };
+    const combined = { patches: [], performances: [], messagesParsed: 0, badChecksums: 0, ignoredMessages: 0 };
     for (const f of state.rawSyxFiles) {
       const r = parseStream(f.bytes, strict);
       combined.patches.push(...r.patches);
+      combined.performances.push(...r.performances);
       combined.messagesParsed += r.messagesParsed;
       combined.badChecksums += r.badChecksums;
       combined.ignoredMessages += r.ignoredMessages;
@@ -964,26 +1244,59 @@ tr.details-row td { background: rgba(7, 11, 20, 0.72); padding: 10px 12px; }
     renderSyxTable();
   }
 
-  function selectedSyxPatches() {
+  function selectedSyxItems() {
     if (!state.parsed) return [];
-    const allParts = $('optAllParts').checked;
-    const hasUp = state.parsed.patches.some(p => p.slotKind !== 'TempLower' && p.slotKind !== 'PerfLower');
-    return state.parsed.patches.filter(p => !(hasUp && !allParts && (p.slotKind === 'TempLower' || p.slotKind === 'PerfLower')));
+    const splitParts = $('optAllParts').checked;
+    const items = [];
+    const covered = new Set();
+    if (!splitParts) {
+      for (const pr of state.parsed.performances) {
+        items.push({
+          kind: 'perf',
+          slotKind: pr.slotKind,
+          slotIndex: pr.slotIndex,
+          name: pr.name,
+          detectedFormat: pr.detectedFormat,
+          warnings: pr.warnings,
+          perf: pr.performance
+        });
+        const idxMatch = pr.slotIndex < 0 ? 0 : pr.slotIndex;
+        covered.add((pr.slotIndex < 0 ? 'TempUpper:' : 'PerfUpper:') + idxMatch);
+        covered.add((pr.slotIndex < 0 ? 'TempLower:' : 'PerfLower:') + idxMatch);
+      }
+    }
+    for (const p of state.parsed.patches) {
+      if (!splitParts && covered.has(p.slotKind + ':' + p.slotIndex)) continue;
+      const single = defaultPerformance();
+      single.upper = p.ctrl;
+      single.lower = p.ctrl;
+      items.push({
+        kind: 'patch',
+        slotKind: p.slotKind,
+        slotIndex: p.slotIndex,
+        name: p.name,
+        detectedFormat: p.detectedFormat,
+        warnings: p.warnings,
+        perf: single
+      });
+    }
+    return items;
   }
 
   function renderSyxTable() {
-    const list = selectedSyxPatches();
+    const list = selectedSyxItems();
     $('syxCount').textContent = list.length;
     $('clearSyxBtn').disabled = !state.rawSyxFiles.length;
     $('downloadZipBtn').disabled = !list.length;
     if (!state.parsed) {
-      $('syxSummary').textContent = 'Load a .syx or .mid file to decode JP-8000 / JP-8080 patches.';
+      $('syxSummary').textContent = 'Load a .syx or .mid file to decode JP-8000 / JP-8080 patches and performances.';
       $('syxTableWrap').innerHTML = '<div class="empty">No SysEx patches loaded yet.</div>';
       return;
     }
     const r = state.parsed;
     $('syxSummary').innerHTML =
-      `<span class="pill pill-teal">${list.length} patch(es)</span>` +
+      `<span class="pill pill-teal">${list.length} item(s)</span>` +
+      (r.performances.length ? `<span class="pill pill-amber">${r.performances.length} perf(s)</span>` : '') +
       `<span class="pill">${r.messagesParsed} packet(s)</span>` +
       (r.badChecksums ? `<span class="pill pill-err">${r.badChecksums} bad checksum(s)</span>` : '');
     if (!list.length) {
@@ -992,15 +1305,18 @@ tr.details-row td { background: rgba(7, 11, 20, 0.72); padding: 10px 12px; }
     }
     const rows = list.map((rec, i) => {
       const w = rec.warnings;
+      const modePill = rec.perf.key_mode !== 0 ? `<span class="pill pill-amber">${KEY_MODES[rec.perf.key_mode]}</span>` : '';
       const badges = [
         `<span class="pill">${rec.detectedFormat}</span>`,
+        modePill,
         w.hasVelocityMatrix ? '<span class="pill pill-teal">VelMatrix</span>' : '',
         w.osc2NoiseMappedToTriangle ? '<span class="pill pill-warn">Osc2 Noise&rarr;Tri</span>' : '',
         w.distortionMappedToChorus ? '<span class="pill pill-warn">FX Dist&rarr;Chorus</span>' : '',
         w.checksumErrors ? '<span class="pill pill-err">Checksum</span>' : ''
       ].join(' ');
-      const c = rec.ctrl;
-      const toneSummary = `${WAVE1_NAMES[c.osc1_wave]} | Cut ${c.cutoff} Res ${c.resonance}${c.unison ? ' | Unison' : ''}`;
+      const c = rec.perf.upper;
+      const bSum = rec.perf.key_mode !== 0 ? ` | B:${WAVE1_NAMES[rec.perf.lower.osc1_wave]}` : '';
+      const toneSummary = `${WAVE1_NAMES[c.osc1_wave]} | Cut ${c.cutoff} Res ${c.resonance}${c.unison ? ' | Unison' : ''}${bSum}`;
       let html = `<tr>
         <td><span class="pill">${formatSlotLabel(rec.slotKind, rec.slotIndex)}</span></td>
         <td><input type="text" class="name-edit" maxlength="16" data-syx-name="${i}" value="${rec.name.replace(/"/g, '&quot;')}"></td>
@@ -1012,9 +1328,16 @@ tr.details-row td { background: rgba(7, 11, 20, 0.72); padding: 10px 12px; }
         </td>
       </tr>`;
       if (state.expandedIdx === i) {
+        const dacOn = $('optDac').value === '1';
+        const pyText = formatPythonPreset(rec.perf, rec.name, { dacOn });
         const baked = bakeVelocityMatrix(c);
         const grid = CONTROLS.map(spec => `<div class="param-item"><span>${spec[0]}</span><span>${baked[spec[0]]}</span></div>`).join('');
-        html += `<tr class="details-row"><td colspan="5"><div class="param-grid">${grid}</div></td></tr>`;
+        html += `<tr class="details-row"><td colspan="5">
+          <div class="py-bar"><span style="color:var(--muted);font-size:12px">Python factory_presets.py snippet (Part A shown below)</span>
+            <button type="button" class="btn" data-copy-syx-py="${i}">Copy Python</button></div>
+          <pre class="py-pre">${pyText.replace(/</g, '&lt;')}</pre>
+          <div class="param-grid">${grid}</div>
+        </td></tr>`;
       }
       return html;
     }).join('');
@@ -1026,10 +1349,19 @@ tr.details-row td { background: rgba(7, 11, 20, 0.72); padding: 10px 12px; }
     $('syxTableWrap').querySelectorAll('[data-inspect]').forEach(btn => {
       btn.onclick = () => { const idx = Number(btn.dataset.inspect); state.expandedIdx = state.expandedIdx === idx ? -1 : idx; renderSyxTable(); };
     });
+    $('syxTableWrap').querySelectorAll('[data-copy-syx-py]').forEach(btn => {
+      btn.onclick = async () => {
+        const rec = list[Number(btn.dataset.copySyxPy)];
+        const txt = formatPythonPreset(rec.perf, rec.name, { dacOn: $('optDac').value === '1' });
+        if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(txt);
+        btn.textContent = 'Copied!';
+        setTimeout(() => { btn.textContent = 'Copy Python'; }, 1200);
+      };
+    });
     $('syxTableWrap').querySelectorAll('[data-dl-rep]').forEach(btn => {
       btn.onclick = () => {
         const rec = list[Number(btn.dataset.dlRep)];
-        const xml = encodeRepatchXml(rec.ctrl, $('optVersion').value.trim() || '0.9.6d1', $('optDac').value === '1');
+        const xml = encodeRepatchXml(rec.perf, $('optVersion').value.trim() || '0.9.9f2', $('optDac').value === '1');
         triggerDownload(new Blob([xml], { type: 'application/xml' }), sanitizeFilename(rec.name) + '.repatch');
       };
     });
@@ -1046,25 +1378,53 @@ tr.details-row td { background: rgba(7, 11, 20, 0.72); padding: 10px 12px; }
       return;
     }
     const mode = $('optSlotMode').value;
-    const isBank = mode === 'bank' || (mode === 'auto' && q.length > 1);
+    const anyMulti = q.some(it => it.perf.key_mode !== 0);
+    const asPerf = mode === 'perf-temp' || mode === 'perf-bank' || (mode === 'auto' && anyMulti);
+    const isBank = asPerf ? (mode === 'perf-bank' || q.length > 1) : (mode === 'bank' || (mode === 'auto' && q.length > 1));
     const rows = q.map((item, i) => {
-      const slot = isBank ? formatSlotLabel('UserPatch', Math.min(i, 127)) : (i === 0 ? 'Temp Upper' : 'Skipped');
-      const c = item.ctrl;
-      return `<tr>
-        <td><span class="pill">${slot}</span></td>
+      const slot = asPerf
+        ? (isBank ? formatSlotLabel('Perf', Math.min(i, 63)) : (i === 0 ? 'Temp Perf' : 'Skipped'))
+        : (isBank ? formatSlotLabel('UserPatch', Math.min(i, 127)) : (i === 0 ? 'Temp Upper' : 'Skipped'));
+      const c = item.perf.upper;
+      const modeBadge = `<span class="pill ${item.perf.key_mode !== 0 ? 'pill-amber' : ''}">${KEY_MODES[item.perf.key_mode]}</span>`;
+      const bSum = item.perf.key_mode !== 0 ? ` | B:${WAVE1_NAMES[item.perf.lower.osc1_wave]}` : '';
+      let html = `<tr>
+        <td><span class="pill">${slot}</span> ${modeBadge}</td>
         <td><input type="text" class="name-edit" maxlength="16" data-rep-name="${i}" value="${item.name.replace(/"/g, '&quot;')}"></td>
-        <td style="color:var(--muted);font-size:12px">${WAVE1_NAMES[c.osc1_wave]} | Cut ${c.cutoff} Res ${c.resonance}</td>
+        <td style="color:var(--muted);font-size:12px">${WAVE1_NAMES[c.osc1_wave]} | Cut ${c.cutoff} Res ${c.resonance}${bSum}</td>
         <td style="text-align:right;white-space:nowrap">
+          <button type="button" class="btn" data-rep-inspect="${i}">${state.expandedRepIdx === i ? 'Hide' : 'Python'}</button>
           <button type="button" class="btn" data-up="${i}" ${i === 0 ? 'disabled' : ''}>&uarr;</button>
           <button type="button" class="btn" data-dn="${i}" ${i === q.length - 1 ? 'disabled' : ''}>&darr;</button>
           <button type="button" class="btn" data-rm="${i}">Remove</button>
         </td>
       </tr>`;
+      if (state.expandedRepIdx === i) {
+        const pyText = formatPythonPreset(item.perf, item.name, {});
+        html += `<tr class="details-row"><td colspan="4">
+          <div class="py-bar"><span style="color:var(--muted);font-size:12px">Python factory_presets.py snippet</span>
+            <button type="button" class="btn" data-copy-rep-py="${i}">Copy Python</button></div>
+          <pre class="py-pre">${pyText.replace(/</g, '&lt;')}</pre>
+        </td></tr>`;
+      }
+      return html;
     }).join('');
     $('repTableWrap').innerHTML = `<table><thead><tr><th>Target Slot</th><th>SysEx Name (16 ASCII)</th><th>Voice</th><th></th></tr></thead><tbody>${rows}</tbody></table>`;
 
     $('repTableWrap').querySelectorAll('[data-rep-name]').forEach(inp => {
       inp.oninput = () => { q[Number(inp.dataset.repName)].name = inp.value; };
+    });
+    $('repTableWrap').querySelectorAll('[data-rep-inspect]').forEach(btn => {
+      btn.onclick = () => { const i = Number(btn.dataset.repInspect); state.expandedRepIdx = state.expandedRepIdx === i ? -1 : i; renderRepTable(); };
+    });
+    $('repTableWrap').querySelectorAll('[data-copy-rep-py]').forEach(btn => {
+      btn.onclick = async () => {
+        const item = q[Number(btn.dataset.copyRepPy)];
+        const txt = formatPythonPreset(item.perf, item.name, {});
+        if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(txt);
+        btn.textContent = 'Copied!';
+        setTimeout(() => { btn.textContent = 'Copy Python'; }, 1200);
+      };
     });
     $('repTableWrap').querySelectorAll('[data-up]').forEach(btn => {
       btn.onclick = () => { const i = Number(btn.dataset.up); [q[i - 1], q[i]] = [q[i], q[i - 1]]; renderRepTable(); };
@@ -1073,7 +1433,7 @@ tr.details-row td { background: rgba(7, 11, 20, 0.72); padding: 10px 12px; }
       btn.onclick = () => { const i = Number(btn.dataset.dn); [q[i], q[i + 1]] = [q[i + 1], q[i]]; renderRepTable(); };
     });
     $('repTableWrap').querySelectorAll('[data-rm]').forEach(btn => {
-      btn.onclick = () => { q.splice(Number(btn.dataset.rm), 1); renderRepTable(); };
+      btn.onclick = () => { q.splice(Number(btn.dataset.rm), 1); state.expandedRepIdx = -1; renderRepTable(); };
     });
   }
 
@@ -1085,23 +1445,37 @@ tr.details-row td { background: rgba(7, 11, 20, 0.72); padding: 10px 12px; }
     const rawDev = clamp(Number($('optDevId').value) || 17, 17, 32);
     const devByte = 0x10 + (rawDev - 17);
     const mode = $('optSlotMode').value;
-    const isBank = mode === 'bank' || (mode === 'auto' && q.length > 1);
+    const anyMulti = q.some(it => it.perf.key_mode !== 0);
+    const asPerf = mode === 'perf-temp' || mode === 'perf-bank' || (mode === 'auto' && anyMulti);
     const packets = [];
+    if (asPerf) {
+      const isBank = mode === 'perf-bank' || q.length > 1;
+      if (!isBank) {
+        packets.push(...encodePerformance(q[0].perf, q[0].name, { is8080, slotIndex: -1, devByte, hardwareSplit }));
+      } else {
+        const limit = Math.min(q.length, 64);
+        for (let i = 0; i < limit; i++) {
+          packets.push(...encodePerformance(q[i].perf, q[i].name, { is8080, slotIndex: i, devByte, hardwareSplit }));
+        }
+      }
+      return packets;
+    }
+    const isBank = mode === 'bank' || (mode === 'auto' && q.length > 1);
     if (!isBank) {
-      packets.push(...encodePatch(q[0].ctrl, q[0].name, { is8080, slot: 'temp', slotIndex: 0, devByte, hardwareSplit }));
+      packets.push(...encodePatch(q[0].perf.upper, q[0].name, { is8080, slot: 'temp', slotIndex: 0, devByte, hardwareSplit }));
     } else {
       const limit = Math.min(q.length, 128);
       for (let i = 0; i < limit; i++) {
-        packets.push(...encodePatch(q[i].ctrl, q[i].name, { is8080, slot: 'bank', slotIndex: i, devByte, hardwareSplit }));
+        packets.push(...encodePatch(q[i].perf.upper, q[i].name, { is8080, slot: 'bank', slotIndex: i, devByte, hardwareSplit }));
       }
     }
     return packets;
   }
 
   $('downloadZipBtn').onclick = () => {
-    const list = selectedSyxPatches();
+    const list = selectedSyxItems();
     if (!list.length) return;
-    const ver = $('optVersion').value.trim() || '0.9.6d1';
+    const ver = $('optVersion').value.trim() || '0.9.9f2';
     const dacOn = $('optDac').value === '1';
     const used = new Map();
     const files = list.map(rec => {
@@ -1110,7 +1484,7 @@ tr.details-row td { background: rgba(7, 11, 20, 0.72); padding: 10px 12px; }
       const n = (used.get(base) || 0) + 1;
       used.set(base, n);
       const fname = n > 1 ? `${base} (${formatSlotLabel(rec.slotKind, rec.slotIndex)}_${n}).repatch` : `${base}.repatch`;
-      return { name: fname, content: encodeRepatchXml(rec.ctrl, ver, dacOn) };
+      return { name: fname, content: encodeRepatchXml(rec.perf, ver, dacOn) };
     });
     const first = state.rawSyxFiles[0]?.name.replace(/\.[^.]+$/, '') || 'trancera-patches';
     triggerDownload(buildZip(files), sanitizeFilename(first) + '-repatch.zip');
@@ -1123,12 +1497,12 @@ tr.details-row td { background: rgba(7, 11, 20, 0.72); padding: 10px 12px; }
     const merged = new Uint8Array(total);
     let off = 0;
     for (const p of packets) { merged.set(p, off); off += p.length; }
-    const name = state.repatchQueue.length === 1 ? sanitizeFilename(state.repatchQueue[0].name) + '.syx' : 'Trancera-UserBank.syx';
+    const name = state.repatchQueue.length === 1 ? sanitizeFilename(state.repatchQueue[0].name) + '.syx' : 'Trancera-Bank.syx';
     triggerDownload(new Blob([merged], { type: 'application/octet-stream' }), name);
   };
 
   $('clearSyxBtn').onclick = () => { state.rawSyxFiles = []; reparseSyx(); };
-  $('clearRepBtn').onclick = () => { state.repatchQueue = []; renderRepTable(); };
+  $('clearRepBtn').onclick = () => { state.repatchQueue = []; state.expandedRepIdx = -1; renderRepTable(); };
   $('optLenient').onchange = reparseSyx;
   $('optAllParts').onchange = renderSyxTable;
   $('optSlotMode').onchange = renderRepTable;
@@ -1139,9 +1513,9 @@ tr.details-row td { background: rgba(7, 11, 20, 0.72); padding: 10px 12px; }
       const lower = file.name.toLowerCase();
       if (lower.endsWith('.repatch') || lower.endsWith('.xml')) {
         const text = await file.text();
-        const ctrl = decodeRepatchXml(text);
-        if (ctrl) {
-          state.repatchQueue.push({ name: sanitizePatchName(file.name.replace(/\.[^.]+$/, '')), ctrl });
+        const perf = decodeRepatchXml(text);
+        if (perf) {
+          state.repatchQueue.push({ name: sanitizePatchName(file.name.replace(/\.[^.]+$/, '')), perf });
           loadedRep = true;
         }
       } else {
