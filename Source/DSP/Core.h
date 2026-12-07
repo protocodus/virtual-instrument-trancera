@@ -3,11 +3,11 @@
 #pragma once
 
 #include "ProtocodusDSP/Math/Builtins.h"
+#include "ProtocodusDSP/Math/FastMath.h"
+#include "ProtocodusDSP/Math/Simd.h"
 
 #include <algorithm>
-#include <cmath>
 #include <cstdint>
-#include <cstring>
 
 namespace trancera
 {
@@ -20,6 +20,7 @@ TRANCERA_FORCE_INLINE double fastAbs (double x) noexcept { return protocodus::ds
 TRANCERA_FORCE_INLINE double fastFloor (double x) noexcept { return protocodus::dsp::math::Floor (x); }
 TRANCERA_FORCE_INLINE double fastSqrt (double x) noexcept { return protocodus::dsp::math::Sqrt (x); }
 
+inline constexpr std::int32_t abs32 (std::int32_t x) noexcept { return x < 0 ? -x : x; }
 inline constexpr std::int64_t abs64 (std::int64_t x) noexcept { return x < 0 ? -x : x; }
 
 inline constexpr double kPi = 3.14159265358979323846;
@@ -39,7 +40,7 @@ inline double sat (double x) noexcept { return std::clamp (x, -1.0, 1.0); }
 // Wraps a bipolar signal or phase into [-1.0, 1.0).
 inline double wrap2 (double x) noexcept
 {
-    return x - 2.0 * std::floor (0.5 * (x + 1.0));
+    return x - 2.0 * protocodus::dsp::math::Floor (0.5 * (x + 1.0));
 }
 
 struct Stereo
@@ -51,121 +52,12 @@ struct Stereo
     Stereo& operator+= (Stereo b) noexcept { l += b.l; r += b.r; return *this; }
 };
 
-#if defined(__clang__) || defined(__GNUC__)
-struct Double2
-{
-    typedef double Lanes __attribute__((vector_size (16)));
-    Lanes v;
-
-    static constexpr Double2 zero() noexcept { return { { 0.0, 0.0 } }; }
-    static constexpr Double2 splat (double x) noexcept { return { { x, x } }; }
-    static constexpr Double2 make (double l, double r) noexcept { return { { l, r } }; }
-    double operator[] (int lane) const noexcept { return v[lane]; }
-    friend Double2 operator+ (Double2 a, Double2 b) noexcept { return { a.v + b.v }; }
-    friend Double2 operator- (Double2 a, Double2 b) noexcept { return { a.v - b.v }; }
-    friend Double2 operator* (double k, Double2 a) noexcept { return { k * a.v }; }
-    Double2& operator+= (Double2 b) noexcept { v += b.v; return *this; }
-    static TRANCERA_FORCE_INLINE Double2 mulAdd (Double2 addend, double k, Double2 x) noexcept { return { addend.v + k * x.v }; }
-    static TRANCERA_FORCE_INLINE Double2 mulSub (Double2 minuend, double k, Double2 x) noexcept { return { minuend.v - k * x.v }; }
-} __attribute__((packed, aligned (8)));
-static_assert (alignof (Double2) == 8 && sizeof (Double2) == 16, "unaligned 128-bit SIMD vector");
-
-struct Int32x4
-{
-    typedef std::int32_t Lanes __attribute__((vector_size (16)));
-    Lanes v;
-
-    static constexpr Int32x4 zero() noexcept { return { { 0, 0, 0, 0 } }; }
-    static constexpr Int32x4 splat (std::int32_t x) noexcept { return { { x, x, x, x } }; }
-    static constexpr Int32x4 make (std::int32_t a, std::int32_t b, std::int32_t c, std::int32_t d) noexcept
-    {
-        return { { a, b, c, d } };
-    }
-    std::int32_t operator[] (int lane) const noexcept { return v[lane]; }
-    friend Int32x4 operator+ (Int32x4 a, Int32x4 b) noexcept { return { a.v + b.v }; }
-    friend Int32x4 operator- (Int32x4 a) noexcept { return { -a.v }; }
-    friend Int32x4 operator- (Int32x4 a, Int32x4 b) noexcept { return { a.v - b.v }; }
-    friend Int32x4 operator* (Int32x4 a, Int32x4 b) noexcept { return { a.v * b.v }; }
-    friend Int32x4 operator>> (Int32x4 a, int s) noexcept { return { a.v >> s }; }
-    friend Int32x4 operator& (Int32x4 a, Int32x4 b) noexcept { return { a.v & b.v }; }
-} __attribute__((packed, aligned (8)));
-static_assert (alignof (Int32x4) == 8 && sizeof (Int32x4) == 16, "unaligned 128-bit SIMD vector");
-
-struct Float4
-{
-    typedef float Lanes __attribute__((vector_size (16)));
-    Lanes v;
-
-    static constexpr Float4 zero() noexcept { return { { 0.0f, 0.0f, 0.0f, 0.0f } }; }
-    static constexpr Float4 splat (float x) noexcept { return { { x, x, x, x } }; }
-    static constexpr Float4 make (float a, float b, float c, float d) noexcept { return { { a, b, c, d } }; }
-    static TRANCERA_FORCE_INLINE Float4 load (const float* ptr) noexcept
-    {
-        Lanes r;
-        std::memcpy (&r, ptr, sizeof (r));
-        return { r };
-    }
-    float operator[] (int lane) const noexcept { return v[lane]; }
-    friend Float4 operator+ (Float4 a, Float4 b) noexcept { return { a.v + b.v }; }
-    friend Float4 operator* (Float4 a, Float4 b) noexcept { return { a.v * b.v }; }
-    Float4& operator+= (Float4 b) noexcept { v += b.v; return *this; }
-    static TRANCERA_FORCE_INLINE Float4 mulAdd (Float4 addend, Float4 a, Float4 b) noexcept { return { addend.v + a.v * b.v }; }
-} __attribute__((packed, aligned (8)));
-static_assert (alignof (Float4) == 8 && sizeof (Float4) == 16, "unaligned 128-bit SIMD vector");
-#else
-struct Double2
-{
-    double v[2];
-
-    static constexpr Double2 zero() noexcept { return { { 0.0, 0.0 } }; }
-    static constexpr Double2 splat (double x) noexcept { return { { x, x } }; }
-    static constexpr Double2 make (double l, double r) noexcept { return { { l, r } }; }
-    double operator[] (int lane) const noexcept { return v[lane]; }
-    friend Double2 operator+ (Double2 a, Double2 b) noexcept { return make (a[0] + b[0], a[1] + b[1]); }
-    friend Double2 operator- (Double2 a, Double2 b) noexcept { return make (a[0] - b[0], a[1] - b[1]); }
-    friend Double2 operator* (double k, Double2 a) noexcept { return make (k * a[0], k * a[1]); }
-    Double2& operator+= (Double2 b) noexcept { v[0] += b[0]; v[1] += b[1]; return *this; }
-    static inline Double2 mulAdd (Double2 addend, double k, Double2 x) noexcept { return make (addend[0] + k * x[0], addend[1] + k * x[1]); }
-    static inline Double2 mulSub (Double2 minuend, double k, Double2 x) noexcept { return make (minuend[0] - k * x[0], minuend[1] - k * x[1]); }
-};
-
-struct Int32x4
-{
-    std::int32_t v[4];
-
-    static constexpr Int32x4 zero() noexcept { return { { 0, 0, 0, 0 } }; }
-    static constexpr Int32x4 splat (std::int32_t x) noexcept { return { { x, x, x, x } }; }
-    static constexpr Int32x4 make (std::int32_t a, std::int32_t b, std::int32_t c, std::int32_t d) noexcept
-    {
-        return { { a, b, c, d } };
-    }
-    std::int32_t operator[] (int lane) const noexcept { return v[lane]; }
-    friend Int32x4 operator+ (Int32x4 a, Int32x4 b) noexcept { return make (a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3]); }
-    friend Int32x4 operator- (Int32x4 a) noexcept { return make (-a[0], -a[1], -a[2], -a[3]); }
-    friend Int32x4 operator- (Int32x4 a, Int32x4 b) noexcept { return make (a[0] - b[0], a[1] - b[1], a[2] - b[2], a[3] - b[3]); }
-    friend Int32x4 operator* (Int32x4 a, Int32x4 b) noexcept { return make (a[0] * b[0], a[1] * b[1], a[2] * b[2], a[3] * b[3]); }
-    friend Int32x4 operator>> (Int32x4 a, int s) noexcept { return make (a[0] >> s, a[1] >> s, a[2] >> s, a[3] >> s); }
-    friend Int32x4 operator& (Int32x4 a, Int32x4 b) noexcept { return make (a[0] & b[0], a[1] & b[1], a[2] & b[2], a[3] & b[3]); }
-};
-
-struct Float4
-{
-    float v[4];
-
-    static constexpr Float4 zero() noexcept { return { { 0.0f, 0.0f, 0.0f, 0.0f } }; }
-    static constexpr Float4 splat (float x) noexcept { return { { x, x, x, x } }; }
-    static constexpr Float4 make (float a, float b, float c, float d) noexcept { return { { a, b, c, d } }; }
-    static inline Float4 load (const float* ptr) noexcept { return make (ptr[0], ptr[1], ptr[2], ptr[3]); }
-    float operator[] (int lane) const noexcept { return v[lane]; }
-    friend Float4 operator+ (Float4 a, Float4 b) noexcept { return make (a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3]); }
-    friend Float4 operator* (Float4 a, Float4 b) noexcept { return make (a[0] * b[0], a[1] * b[1], a[2] * b[2], a[3] * b[3]); }
-    Float4& operator+= (Float4 b) noexcept { for (int i = 0; i < 4; ++i) v[i] += b[i]; return *this; }
-    static inline Float4 mulAdd (Float4 addend, Float4 a, Float4 b) noexcept
-    {
-        return make (addend[0] + a[0] * b[0], addend[1] + a[1] * b[1], addend[2] + a[2] * b[2], addend[3] + a[3] * b[3]);
-    }
-};
-#endif
+using Double2 = protocodus::dsp::math::Double2;
+using Int32x4 = protocodus::dsp::math::Int4;
+using Float4 = protocodus::dsp::math::Float4;
+static_assert (alignof (Double2) <= 8 && sizeof (Double2) == 16, "unaligned 128-bit SIMD vector");
+static_assert (alignof (Int32x4) <= 8 && sizeof (Int32x4) == 16, "unaligned 128-bit SIMD vector");
+static_assert (alignof (Float4) <= 8 && sizeof (Float4) == 16, "unaligned 128-bit SIMD vector");
 
 inline double unit (int value) noexcept { return std::clamp (value, 0, 127) / 127.0; }
 
@@ -185,7 +77,7 @@ inline double softClip (double x) noexcept
 
 inline double onePole (double hz, double rate = kEngineRate) noexcept
 {
-    return 1.0 - std::exp (-kTwoPi * hz / rate);
+    return 1.0 - protocodus::dsp::math::Exp (-kTwoPi * hz / rate);
 }
 
 class Random
@@ -252,7 +144,7 @@ inline constexpr Q23 smoothStepQ23 (Q23 cur, Q23 target, int shift) noexcept
 
 inline Q23 toQ23 (double x) noexcept
 {
-    return sat24 (static_cast<std::int64_t> (std::floor (std::clamp (x, -2.0, 2.0) * static_cast<double> (kQ23One))));
+    return sat24 (static_cast<std::int64_t> (protocodus::dsp::math::Floor (std::clamp (x, -2.0, 2.0) * static_cast<double> (kQ23One))));
 }
 
 inline constexpr double fromQ23 (Q23 x) noexcept
@@ -379,60 +271,41 @@ inline constexpr Q23 unpackDelay16 (std::uint16_t code) noexcept
 
 inline Int32x4 wrap24x4 (Int32x4 x) noexcept
 {
-#if defined(__clang__) || defined(__GNUC__)
-    typedef std::uint32_t ULanes __attribute__((vector_size (16)));
-    ULanes u;
-    std::memcpy (&u, &x.v, sizeof (u));
-    u <<= 8;
-    Int32x4::Lanes s;
-    std::memcpy (&s, &u, sizeof (s));
-    return { s >> 8 };
-#else
-    return Int32x4::make (wrap24 (x[0]), wrap24 (x[1]), wrap24 (x[2]), wrap24 (x[3]));
-#endif
+    protocodus::dsp::math::UInt4 u {};
+    protocodus::dsp::math::MemCopy (&u, &x, sizeof (u));
+    u = u << 8;
+    Int32x4 s {};
+    protocodus::dsp::math::MemCopy (&s, &u, sizeof (s));
+    return s >> 8;
 }
 
 inline Int32x4 sat24x4 (Int32x4 x) noexcept
 {
-#if defined(__clang__) || defined(__GNUC__)
-    const Int32x4::Lanes hi { kQ23Max, kQ23Max, kQ23Max, kQ23Max };
-    const Int32x4::Lanes lo { kQ23Min, kQ23Min, kQ23Min, kQ23Min };
-    const Int32x4::Lanes c = x.v > hi ? hi : x.v;
-    return { c < lo ? lo : c };
-#else
-    return Int32x4::make (sat24 (x[0]), sat24 (x[1]), sat24 (x[2]), sat24 (x[3]));
-#endif
+    const Int32x4 hi = Int32x4::Splat (kQ23Max);
+    const Int32x4 lo = Int32x4::Splat (kQ23Min);
+    const Int32x4 c = protocodus::dsp::math::Select (x > hi, hi, x);
+    return protocodus::dsp::math::Select (c < lo, lo, c);
 }
 
 inline Int32x4 mulSplit15x4 (Int32x4 a, Int32x4 hi8, Int32x4 lo7) noexcept
 {
-#if defined(__clang__) || defined(__GNUC__)
-    return { ((a.v * hi8.v) >> 7) + (((a.v >> 7) * lo7.v) >> 7) };
-#else
-    return Int32x4::make (mulSplit15 (a[0], hi8[0], lo7[0]), mulSplit15 (a[1], hi8[1], lo7[1]),
-                          mulSplit15 (a[2], hi8[2], lo7[2]), mulSplit15 (a[3], hi8[3], lo7[3]));
-#endif
+    return ((a * hi8) >> 7) + (((a >> 7) * lo7) >> 7);
 }
 
 inline Int32x4 mulSplit15x2x4 (Int32x4 a, Int32x4 hi8, Int32x4 lo7) noexcept
 {
-#if defined(__clang__) || defined(__GNUC__)
-    return { ((a.v * hi8.v) >> 6) + (((a.v >> 7) * lo7.v) >> 6) };
-#else
-    return Int32x4::make (mulSplit15x2 (a[0], hi8[0], lo7[0]), mulSplit15x2 (a[1], hi8[1], lo7[1]),
-                          mulSplit15x2 (a[2], hi8[2], lo7[2]), mulSplit15x2 (a[3], hi8[3], lo7[3]));
-#endif
+    return ((a * hi8) >> 6) + (((a >> 7) * lo7) >> 6);
 }
 
 inline Int32x4 mulQ15x4 (Int32x4 a, Int32x4 q15) noexcept
 {
-    return Int32x4::make (mulQ15 (a[0], q15[0]), mulQ15 (a[1], q15[1]),
-                          mulQ15 (a[2], q15[2]), mulQ15 (a[3], q15[3]));
+    return Int32x4::Of (mulQ15 (a[0], q15[0]), mulQ15 (a[1], q15[1]),
+                        mulQ15 (a[2], q15[2]), mulQ15 (a[3], q15[3]));
 }
 
 inline Int32x4 mulQ15x2x4 (Int32x4 a, Int32x4 q15) noexcept
 {
-    return Int32x4::make (mulQ15x2 (a[0], q15[0]), mulQ15x2 (a[1], q15[1]),
-                          mulQ15x2 (a[2], q15[2]), mulQ15x2 (a[3], q15[3]));
+    return Int32x4::Of (mulQ15x2 (a[0], q15[0]), mulQ15x2 (a[1], q15[1]),
+                        mulQ15x2 (a[2], q15[2]), mulQ15x2 (a[3], q15[3]));
 }
 } // namespace trancera

@@ -26,14 +26,14 @@
 // unity at 1 kHz on the rack node. AnalogColor adds the DAC's truncation and
 // ladder error and the op-amp's soft limit (on by default); no noise is added.
 // setDacEnabled(false) bypasses the entire DAC + analogue circuit cleanly at
-// constant Downsampler8 latency (direct 24-bit DSP output, like JE-8086).
+// constant LinearPhaseDownsampler8x latency (direct 24-bit DSP output, like JE-8086).
 #pragma once
 
 #include "Core.h"
-#include "Oversampling.h"
+#include "ProtocodusDSP/Math/Complex.h"
+#include "ProtocodusDSP/Oversampling/LinearPhaseHalfband.h"
 
 #include <array>
-#include <complex>
 
 namespace trancera
 {
@@ -119,7 +119,7 @@ public:
                (3.0 - t1 - t2 + 3.0 * t3) / a0,
                (1.0 - t1 + t2 - t3) / a0 };
         b_ = { (n0 + u) / a0, (3.0 * n0 + u) / a0, (3.0 * n0 - u) / a0, (n0 - u) / a0 };
-        normalise_ = 1.0 / std::abs (filters (OutputNode::Rack, 1000.0));
+        normalise_ = 1.0 / protocodus::dsp::math::Abs (filters (OutputNode::Rack, 1000.0));
         for (std::size_t i = 0; i < b_.size(); ++i)
             bNorm_[i] = b_[i] * normalise_;
 
@@ -132,7 +132,7 @@ public:
     void reset() noexcept
     {
         resetAnalogState();
-        digitalDelay_.fill (Double2::zero());
+        digitalDelay_.fill (Double2::Splat (0.0));
         digitalDelayWrite_ = 0;
         colorMix_ = colorTarget_;
         dacMix_ = dacTarget_;
@@ -157,18 +157,18 @@ public:
             }
             return { convert (word.l, ladderL_), convert (word.r, ladderR_) };
         }
-        return processDacSample (Double2::make (word.l, word.r), [&] () noexcept {
+        return processDacSample (Double2::Of (word.l, word.r), [&] () noexcept {
             if (colorMix_ != colorTarget_)
             {
                 colorMix_ += colorTarget_ > colorMix_ ? 1 : -1;
                 const double a = static_cast<double> (colorMix_) / 256.0;
                 const double cleanL = convertClean (word.l), colorL = convertColored (word.l, ladderL_);
                 const double cleanR = convertClean (word.r), colorR = convertColored (word.r, ladderR_);
-                const Double2 v = Double2::make (cleanL + a * (colorL - cleanL), cleanR + a * (colorR - cleanR));
+                const Double2 v = Double2::Of (cleanL + a * (colorL - cleanL), cleanR + a * (colorR - cleanR));
                 return node_ == OutputNode::KeyboardAsPrinted ? runAnalogSampleFade<true> (v, a)
                                                               : runAnalogSampleFade<false> (v, a);
             }
-            return finishAnalog (Double2::make (convert (word.l, ladderL_), convert (word.r, ladderR_)));
+            return finishAnalog (Double2::Of (convert (word.l, ladderL_), convert (word.r, ladderR_)));
         });
     }
 
@@ -187,18 +187,18 @@ public:
             }
             return { convertQ23 (word.l, ladderL_), convertQ23 (word.r, ladderR_) };
         }
-        return processDacSample (Double2::make (fromQ23 (word.l), fromQ23 (word.r)), [&] () noexcept {
+        return processDacSample (Double2::Of (fromQ23 (word.l), fromQ23 (word.r)), [&] () noexcept {
             if (colorMix_ != colorTarget_)
             {
                 colorMix_ += colorTarget_ > colorMix_ ? 1 : -1;
                 const double a = static_cast<double> (colorMix_) / 256.0;
                 const double cleanL = convertCleanQ23 (word.l), colorL = convertColoredQ23 (word.l, ladderL_);
                 const double cleanR = convertCleanQ23 (word.r), colorR = convertColoredQ23 (word.r, ladderR_);
-                const Double2 v = Double2::make (cleanL + a * (colorL - cleanL), cleanR + a * (colorR - cleanR));
+                const Double2 v = Double2::Of (cleanL + a * (colorL - cleanL), cleanR + a * (colorR - cleanR));
                 return node_ == OutputNode::KeyboardAsPrinted ? runAnalogSampleFade<true> (v, a)
                                                               : runAnalogSampleFade<false> (v, a);
             }
-            return finishAnalog (Double2::make (convertQ23 (word.l, ladderL_), convertQ23 (word.r, ladderR_)));
+            return finishAnalog (Double2::Of (convertQ23 (word.l, ladderL_), convertQ23 (word.r, ladderR_)));
         });
     }
 
@@ -224,14 +224,14 @@ public:
             analogWarm_ = false;
             for (; i < n; ++i)
             {
-                const Double2 delayedRaw = pushDigitalDelay (Double2::make (fromQ23 (in[i].l), fromQ23 (in[i].r)));
+                const Double2 delayedRaw = pushDigitalDelay (Double2::Of (fromQ23 (in[i].l), fromQ23 (in[i].r)));
                 out[i] = { delayedRaw[0], delayedRaw[1] };
             }
             return;
         }
         analogWarm_ = true;
         for (int k = i; k < n; ++k)
-            (void) pushDigitalDelay (Double2::make (fromQ23 (in[k].l), fromQ23 (in[k].r)));
+            (void) pushDigitalDelay (Double2::Of (fromQ23 (in[k].l), fromQ23 (in[k].r)));
         const bool hasPanel = node_ == OutputNode::KeyboardAsPrinted;
         const bool hasRail = color_.on && rail_ > 0.0;
         if (! hasPanel && hasRail)
@@ -245,11 +245,11 @@ public:
     }
 
     // Continuous-time response, without the DAC's sample-and-hold droop.
-    static std::complex<double> response (OutputNode node, double hz) noexcept
+    static protocodus::dsp::math::Complex response (OutputNode node, double hz) noexcept
     {
-        const std::complex<double> s (0.0, kTwoPi * hz);
+        const protocodus::dsp::math::Complex s (0.0, kTwoPi * hz);
         const auto hp = s * couplingTau / (1.0 + s * couplingTau);
-        return hp * hp * hp * hp * filters (node, hz) / std::abs (filters (OutputNode::Rack, 1000.0));
+        return hp * hp * hp * hp * filters (node, hz) / protocodus::dsp::math::Abs (filters (OutputNode::Rack, 1000.0));
     }
 
 private:
@@ -271,9 +271,9 @@ private:
     static constexpr double d2 = p2 + shelf * p1 - cFeedback * r1 * n1;
     static constexpr double d3 = shelf * p2;
 
-    static std::complex<double> filters (OutputNode node, double hz) noexcept
+    static protocodus::dsp::math::Complex filters (OutputNode node, double hz) noexcept
     {
-        const std::complex<double> s (0.0, kTwoPi * hz);
+        const protocodus::dsp::math::Complex s (0.0, kTwoPi * hz);
         auto h = (1.0 + s * bufferZero) / (1.0 + s * bufferTau) / (1.0 + s * jackTau)
                  * (n0 + s * n1) / (1.0 + s * (d1 + s * (d2 + s * d3)));
         if (node == OutputNode::KeyboardAsPrinted)
@@ -290,7 +290,7 @@ private:
             b0 = (1.0 + zero * c) / a0;
             b1 = (1.0 - zero * c) / a0;
         }
-        void reset() noexcept { z = Double2::zero(); }
+        void reset() noexcept { z = Double2::Splat (0.0); }
         double a1 { 0.0 }, b0 { 1.0 }, b1 { 0.0 };
         Double2 z {};
     };
@@ -317,6 +317,16 @@ private:
         };
     }
 
+    static TRANCERA_FORCE_INLINE Double2 mulAddScalar (Double2 addend, double k, Double2 x) noexcept
+    {
+        return protocodus::dsp::math::MulAdd (addend, Double2::Splat (k), x);
+    }
+
+    static TRANCERA_FORCE_INLINE Double2 mulSubScalar (Double2 minuend, double k, Double2 x) noexcept
+    {
+        return protocodus::dsp::math::MulSub (minuend, Double2::Splat (k), x);
+    }
+
     template <bool HasPanel, bool HasRail, bool HasFade = false>
     TRANCERA_FORCE_INLINE Double2 stepAnalog8x (Double2 x, const StageCoeffs& c,
                                                 Double2& bz, Double2& jz, Double2& pz,
@@ -326,7 +336,7 @@ private:
         const Double2 bufPre0 = c.bB0 * x;
         const Double2 bufPre1 = c.bB1 * x;
         const Double2 bufSum = bufPre0 + bufPre1;
-        Double2 xb = Double2::zero();
+        Double2 xb = Double2::Splat (0.0);
 
         Double2 outerResults[2] {};
     #if defined(__clang__)
@@ -347,19 +357,19 @@ private:
                 for (int k = 0; k < 2; ++k)
                 {
                     xb = (i == 0 && j == 0 && k == 0) ? (bufPre0 + bz)
-                                                      : Double2::mulSub (bufSum, c.bA1, xb);
-                    Double2 xs = Double2::mulAdd (jz, c.jB0, xb);
-                    jz = Double2::mulSub (c.jB1 * xb, c.jA1, xs);
+                                                      : mulSubScalar (bufSum, c.bA1, xb);
+                    Double2 xs = mulAddScalar (jz, c.jB0, xb);
+                    jz = mulSubScalar (c.jB1 * xb, c.jA1, xs);
                     if constexpr (HasPanel)
                     {
-                        const Double2 xp = Double2::mulAdd (pz, c.pB0, xs);
-                        pz = Double2::mulSub (c.pB1 * xs, c.pA1, xp);
+                        const Double2 xp = mulAddScalar (pz, c.pB0, xs);
+                        pz = mulSubScalar (c.pB1 * xs, c.pA1, xp);
                         xs = xp;
                     }
-                    const Double2 y = Double2::mulAdd (z0, c.skB0, xs);
-                    z0 = Double2::mulSub (Double2::mulAdd (z1, c.skB1, xs), c.skA0, y);
-                    z1 = Double2::mulSub (Double2::mulAdd (z2, c.skB2, xs), c.skA1, y);
-                    z2 = Double2::mulSub (c.skB3 * xs, c.skA2, y);
+                    const Double2 y = mulAddScalar (z0, c.skB0, xs);
+                    z0 = mulSubScalar (mulAddScalar (z1, c.skB1, xs), c.skA0, y);
+                    z1 = mulSubScalar (mulAddScalar (z2, c.skB2, xs), c.skA1, y);
+                    z2 = mulSubScalar (c.skB3 * xs, c.skA2, y);
                     if constexpr (HasRail)
                     {
                         if (fastAbs (y[0]) <= c.knee && fastAbs (y[1]) <= c.knee)
@@ -368,7 +378,7 @@ private:
                         }
                         else
                         {
-                            const Double2 swung = Double2::make (swing (y[0], c.rail), swing (y[1], c.rail));
+                            const Double2 swung = Double2::Of (swing (y[0], c.rail), swing (y[1], c.rail));
                             if constexpr (HasFade)
                                 sub[k] = y + colorAlpha * (swung - y);
                             else
@@ -380,12 +390,12 @@ private:
                         sub[k] = y;
                     }
                 }
-                middleResults[j] = down_.downsampleInner (sub[0], sub[1]);
+                middleResults[j] = down_.DownsampleInner (sub[0], sub[1]);
             }
-            outerResults[i] = down_.downsampleMiddle (middleResults[0], middleResults[1]);
+            outerResults[i] = down_.DownsampleMiddle (middleResults[0], middleResults[1]);
         }
-        bz = Double2::mulSub (bufPre1, c.bA1, xb);
-        return down_.downsampleOuter (outerResults[0], outerResults[1]);
+        bz = mulSubScalar (bufPre1, c.bA1, xb);
+        return down_.DownsampleOuter (outerResults[0], outerResults[1]);
     }
 
     template <bool HasPanel, bool HasRail, bool HasFade = false>
@@ -443,7 +453,7 @@ private:
 
         for (int idx = 0; idx < n; ++idx)
         {
-            const Double2 word = Double2::make (convertQ23 (in[idx].l, ladderL_), convertQ23 (in[idx].r, ladderR_));
+            const Double2 word = Double2::Of (convertQ23 (in[idx].l, ladderL_), convertQ23 (in[idx].r, ladderR_));
             Double2 x = stepCoupling (word, cx0, cy0);
             x = stepCoupling (x, cx1, cy1);
             x = stepCoupling (x, cx2, cy2);
@@ -492,7 +502,7 @@ private:
         {
             state ^= state << 13; state ^= state >> 17; state ^= state << 5;
             const double u = static_cast<double> (state & 0xffffu) / 32767.5 - 1.0;
-            w[b] = u / std::sqrt (static_cast<double> (1u << (7u - b)));
+            w[b] = u / protocodus::dsp::math::Sqrt (static_cast<double> (1u << (7u - b)));
         }
         for (std::size_t s = 0; s < table.size(); ++s)
         {
@@ -506,7 +516,7 @@ private:
         for (std::size_t s = 0; s < table.size(); ++s)
         {
             table[s] = (s == 128) ? 0.0 : (table[s] + zeroShift);
-            peak = std::max (peak, std::abs (table[s]));
+            peak = std::max (peak, protocodus::dsp::math::Abs (table[s]));
         }
         if (peak <= 0.0)
         {
@@ -520,7 +530,12 @@ private:
 
     static double convertClean (double x) noexcept
     {
-        return std::clamp (std::nearbyint (x * 131072.0), -131072.0, 131071.0) / 131072.0;
+        const double y = x * 131072.0;
+        if (! (fastAbs (y) < 131073.0))
+            return y > 0.0 ? 131071.0 / 131072.0 : (y < 0.0 ? -1.0 : y);
+        constexpr double kShifter = 6755399441055744.0; // 1.5 * 2^52: rounds halves to even
+        const double r = protocodus::dsp::math::Copysign ((y + kShifter) - kShifter, y);
+        return std::clamp (r, -131072.0, 131071.0) / 131072.0;
     }
 
     static double convertColored (double x, const std::array<double, 256>& ladder) noexcept
@@ -576,18 +591,18 @@ private:
         if (a <= knee)
             return u;
         const double span = rail - knee;
-        return std::copysign (knee + span * softClip ((a - knee) / span), u);
+        return protocodus::dsp::math::Copysign (knee + span * softClip ((a - knee) / span), u);
     }
 
     void resetAnalogState() noexcept
     {
-        down_.reset();
+        down_.Reset();
         buffer_.reset();
         jack_.reset();
         panel_.reset();
-        z_.fill (Double2::zero());
-        couplingX_.fill (Double2::zero());
-        couplingY_.fill (Double2::zero());
+        z_.fill (Double2::Splat (0.0));
+        couplingX_.fill (Double2::Splat (0.0));
+        couplingY_.fill (Double2::Splat (0.0));
     }
 
     TRANCERA_FORCE_INLINE Double2 pushDigitalDelay (Double2 raw) noexcept
@@ -633,10 +648,10 @@ private:
 
     static constexpr std::size_t kDigitalDelaySize = 64;
     static constexpr std::size_t kDigitalDelayMask = kDigitalDelaySize - 1;
-    static constexpr std::size_t kDigitalDelaySamples = oversampling::Downsampler8<Double2>::latencySamples;
+    static constexpr std::size_t kDigitalDelaySamples = protocodus::dsp::oversampling::LinearPhaseDownsampler8x<Double2>::kLatencySamples;
     static constexpr int kAnalogWarmupSamples = 68;
 
-    oversampling::Downsampler8<Double2> down_;
+    protocodus::dsp::oversampling::LinearPhaseDownsampler8x<Double2> down_;
     FirstOrder buffer_, jack_, panel_;
     OutputNode node_ { OutputNode::Rack };
     std::array<double, 3> a_ {};

@@ -230,7 +230,7 @@ void circuit()
 {
     // SN pp.23, 27, 30 component values: shelf (R41, R38, C24), Sallen-Key
     // (R45, R47, C26, C30) and the shunt on the JP-8000 panel B follower.
-    const auto h = [] (OutputNode node, double hz) { return db (std::abs (AnalogOutput::response (node, hz))); };
+    const auto h = [] (OutputNode node, double hz) { return db (protocodus::dsp::math::Abs (AnalogOutput::response (node, hz))); };
     near (h (OutputNode::Rack, 20) - h (OutputNode::Rack, 1000), 2.9, 0.4, "bass shelf");
     near (h (OutputNode::Rack, 10000) - h (OutputNode::Rack, 1000), -0.4, 0.7, "flat to 10 kHz");
     near (h (OutputNode::KeyboardAsPrinted, 10000) - h (OutputNode::Rack, 10000), -19.5, 0.3, "printed pole");
@@ -2932,7 +2932,7 @@ void dacBypass()
             if (std::abs (yOff.l) > maxOff) { maxOff = std::abs (yOff.l); pkOff = i; }
         }
         check (pkOff == t0 + 37, "DAC Off impulse peaks at exact +37 samples");
-        check (std::abs (pkOn - pkOff) <= 2, "DAC On impulse aligns within 2 samples of DAC Off (Downsampler8 + analog IIR group delay)");
+        check (std::abs (pkOn - pkOff) <= 2, "DAC On impulse aligns within 2 samples of DAC Off (LinearPhaseDownsampler8x + analog IIR group delay)");
     }
 
     // 4. Engine true-idle silence with DAC Off.

@@ -19,7 +19,7 @@ public:
         attackRate_ = mapping::envRateTable[static_cast<std::size_t> (attackVal_)];
         decayRate_ = mapping::envRateTable[static_cast<std::size_t> (decayVal_)];
         releaseRate_ = mapping::envRateTable[static_cast<std::size_t> (releaseVal_)];
-        sustain_ = static_cast<std::int32_t> (std::llround (std::clamp (sustain, 0.0, 1.0) * static_cast<double> (kOne)));
+        sustain_ = static_cast<std::int32_t> (protocodus::dsp::math::RoundToInt64 (std::clamp (sustain, 0.0, 1.0) * static_cast<double> (kOne)));
         if (stage_ == Stage::Sustain)
             value_ = sustain_;
     }

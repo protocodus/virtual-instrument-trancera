@@ -398,7 +398,7 @@ inline double cutoffOctavesContinuous (double value) noexcept
 
 inline double cutoffCoefficient (double octaves) noexcept
 {
-    return std::clamp ((5.0 / 128.0) * std::exp2 (octaves - 64.0 / 12.0), 1.0 / 1024.0, 1.0);
+    return std::clamp ((5.0 / 128.0) * protocodus::dsp::math::Exp2 (octaves - 64.0 / 12.0), 1.0 / 1024.0, 1.0);
 }
 
 inline double resonanceBaseQHalf (double resonance) noexcept
@@ -430,7 +430,7 @@ inline double resonanceQ (double resonance, double f = 5.0 / 128.0) noexcept
 
 inline double resonance12AmpComp (double resonance) noexcept
 {
-    const int raw = static_cast<int> (std::lround (resonanceBaseQHalf (resonance) * 32768.0));
+    const int raw = static_cast<int> (protocodus::dsp::math::Lround (resonanceBaseQHalf (resonance) * 32768.0));
     const auto idx = static_cast<std::size_t> (std::clamp (raw >> 7, 0, 127));
     return static_cast<double> (res12AmpComp[idx]) / 8192.0;
 }
@@ -499,7 +499,7 @@ inline double envelopeSeconds60 (int value) noexcept
     const double k = envelopeStep100Hz (value);
     if (k >= 1.0)
         return 0.001;
-    return 6.907755278982137 / (-std::log (1.0 - k) * kEnvelopeRate);
+    return 6.907755278982137 / (-protocodus::dsp::math::Log (1.0 - k) * kEnvelopeRate);
 }
 
 inline double envelopeTau (int value) noexcept
@@ -573,7 +573,7 @@ inline std::uint32_t lfo1Step32Continuous (double rate, bool sync, double bpm) n
 {
     const double r = std::clamp (rate, 0.0, 127.0);
     if (sync)
-        return lfo1Step32 (static_cast<int> (std::lround (r)), true, bpm);
+        return lfo1Step32 (static_cast<int> (protocodus::dsp::math::Lround (r)), true, bpm);
     const double step15 = lookupUnsigned (lfo1RateTable, r / 127.0);
     return static_cast<std::uint32_t> (std::clamp (step15 * 65536.0 + 0.5, 1.0, 2147483647.0));
 }
@@ -638,7 +638,7 @@ inline double velocityMatrixScale (int velocity) noexcept
 
 inline double noiseCoefficient (double hz, double cutoff) noexcept
 {
-    return std::clamp (kTwoPi * hz * std::exp2 ((std::clamp (cutoff, 0.0, 1.0) * 127.0 - 64.0) / 12.0) / kEngineRate,
+    return std::clamp (kTwoPi * hz * protocodus::dsp::math::Exp2 ((std::clamp (cutoff, 0.0, 1.0) * 127.0 - 64.0) / 12.0) / kEngineRate,
                        1.0 / 1024.0, 1.0);
 }
 

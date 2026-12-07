@@ -247,7 +247,7 @@ public:
         type_ = type;
         const double rawSamples = delaySync > 0 ? mapping::delaySyncedSamples (type, delaySync, bpm)
                                                 : mapping::delaySamples (type, time);
-        d1TargetQ16_ = static_cast<std::int64_t> (std::llround (std::clamp (rawSamples, 2.0, static_cast<double> (size - 3)) * 65536.0));
+        d1TargetQ16_ = static_cast<std::int64_t> (protocodus::dsp::math::RoundToInt64 (std::clamp (rawSamples, 2.0, static_cast<double> (size - 3)) * 65536.0));
         fbTarget_ = mapping::levelCurveQ23 (feedback);
         lvlTarget_ = mapping::levelCurveQ23 (level);
         fbMoving_ = fb_ != fbTarget_;
@@ -670,7 +670,7 @@ public:
 
         const PresetQ23& p = preset (type_);
         phase_ = wrap24 (phase_ + p.phaseStep);
-        const std::int32_t absP = std::abs (phase_);
+        const std::int32_t absP = abs32 (phase_);
         const std::int32_t invP = kQ23One - absP;
 
         const std::int32_t dLQ16 = std::max<std::int32_t> (65536, static_cast<std::int32_t> (((static_cast<std::int64_t> (absP) * p.modQ16) >> 23) + p.baseQ16));
@@ -763,7 +763,7 @@ public:
         for (; i < n; ++i)
         {
             phase = wrap24 (phase + p.phaseStep);
-            const std::int32_t absP = phase < 0 ? -phase : phase;
+            const std::int32_t absP = abs32 (phase);
             const std::int32_t invP = kQ23One - absP;
 
             const std::int32_t dLQ16 = std::max<std::int32_t> (65536, static_cast<std::int32_t> (((static_cast<std::int64_t> (absP) * p.modQ16) >> 23) + p.baseQ16));
@@ -858,7 +858,7 @@ private:
     static double logCosh (double x) noexcept
     {
         const double ax = fastAbs (x);
-        return ax + std::log1p (std::exp (-2.0 * ax)) - 0.6931471805599453;
+        return ax + protocodus::dsp::math::Log1p (protocodus::dsp::math::Exp (-2.0 * ax)) - 0.6931471805599453;
     }
 
     TRANCERA_FORCE_INLINE Q23 processDistortionChannel (Q23 xQ23, double& hp, double& lp, double& dc, double& prevW) const noexcept
@@ -884,10 +884,10 @@ private:
         const double vp = (prevW >= 0.0 ? prevW * 1.12 : prevW * 0.88) + bias;
         const double dv = v - vp;
         const double adaa = fastAbs (dv) < 1.0e-5
-                                ? std::tanh (0.5 * (v + vp))
+                                ? protocodus::dsp::math::Tanh (0.5 * (v + vp))
                                 : (logCosh (v) - logCosh (vp)) / dv;
         prevW = w;
-        const double sat = adaa - std::tanh (bias);
+        const double sat = adaa - protocodus::dsp::math::Tanh (bias);
 
         const double makeup = 0.80 - 0.20 * u;
         lp += 0.54325 * (sat * makeup - lp);

@@ -1,8 +1,8 @@
 #include "TranceraSysEx.h"
+#include "ProtocodusDSP/Math/Builtins.h"
 
 #include <algorithm>
 #include <array>
-#include <cmath>
 #include <map>
 #include <tuple>
 
@@ -580,7 +580,7 @@ void bakeVelocityMatrixToControls (Patch& patch) noexcept
     if (patch.velocityAmp == 0 && patch.velocityMatrix.level > 0)
         patch.velocityAmp = std::clamp (patch.velocityMatrix.level, 0, 127);
     if (patch.velocityFilter == 0 && patch.velocityMatrix.cutoff != 0)
-        patch.velocityFilter = std::clamp (static_cast<int> (std::lround (patch.velocityMatrix.cutoff * 63.0 / 127.0)), -64, 63);
+        patch.velocityFilter = std::clamp (static_cast<int> (protocodus::dsp::math::Lround (patch.velocityMatrix.cutoff * 63.0 / 127.0)), -64, 63);
 }
 
 std::size_t writePatchBytes (const Patch& patch, std::string_view name, Format format,
@@ -681,7 +681,7 @@ std::size_t writePatchBytes (const Patch& patch, std::string_view name, Format f
         if (patch.velocityAmp > 0)
             vm.level = clampByte (patch.velocityAmp, 0, 127);
         if (patch.velocityFilter != 0)
-            vm.cutoff = clampByte (static_cast<int> (std::lround (patch.velocityFilter * 127.0 / 63.0)), -127, 127);
+            vm.cutoff = clampByte (static_cast<int> (protocodus::dsp::math::Lround (patch.velocityFilter * 127.0 / 63.0)), -127, 127);
     }
 
     out[linearOffset (0x01, 0x1B)] = static_cast<std::uint8_t> (vm.on ? 1 : 0); // linear 155

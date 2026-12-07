@@ -48,8 +48,8 @@ public:
                 const double x = i - (half - 1) - frac;
                 const double u = std::clamp (x / half, -1.0, 1.0);
                 const double angle = kTwoPi * cutoff * x;
-                const double sinc = fastAbs (angle) < 1.0e-9 ? 1.0 : std::sin (angle) / angle;
-                const double v = sinc * bessel (beta * fastSqrt (1.0 - u * u));
+                const double sinc = fastAbs (angle) < 1.0e-9 ? 1.0 : protocodus::dsp::math::Sin (angle) / angle;
+                const double v = sinc * protocodus::dsp::math::BesselI0 (beta * fastSqrt (1.0 - u * u));
                 row[i] = static_cast<float> (v);
                 sum += v;
             }
@@ -227,13 +227,13 @@ private:
     TRANCERA_FORCE_INLINE Stereo convolveRow (const float* const w) const noexcept
     {
         const float* const h = historyF_.data() + write_ * 2;
-        Float4 s0 = Float4::zero(), s1 = Float4::zero(), s2 = Float4::zero(), s3 = Float4::zero();
+        Float4 s0 = Float4::Splat (0.0f), s1 = Float4::Splat (0.0f), s2 = Float4::Splat (0.0f), s3 = Float4::Splat (0.0f);
         for (int i = 0; i < taps; i += 8)
         {
-            s0 = Float4::mulAdd (s0, Float4::make (w[i],     w[i],     w[i + 1], w[i + 1]), Float4::load (h + 2 * i));
-            s1 = Float4::mulAdd (s1, Float4::make (w[i + 2], w[i + 2], w[i + 3], w[i + 3]), Float4::load (h + 2 * i + 4));
-            s2 = Float4::mulAdd (s2, Float4::make (w[i + 4], w[i + 4], w[i + 5], w[i + 5]), Float4::load (h + 2 * i + 8));
-            s3 = Float4::mulAdd (s3, Float4::make (w[i + 6], w[i + 6], w[i + 7], w[i + 7]), Float4::load (h + 2 * i + 12));
+            s0 = protocodus::dsp::math::MulAdd (s0, Float4::Of (w[i],     w[i],     w[i + 1], w[i + 1]), Float4::Load (h + 2 * i));
+            s1 = protocodus::dsp::math::MulAdd (s1, Float4::Of (w[i + 2], w[i + 2], w[i + 3], w[i + 3]), Float4::Load (h + 2 * i + 4));
+            s2 = protocodus::dsp::math::MulAdd (s2, Float4::Of (w[i + 4], w[i + 4], w[i + 5], w[i + 5]), Float4::Load (h + 2 * i + 8));
+            s3 = protocodus::dsp::math::MulAdd (s3, Float4::Of (w[i + 6], w[i + 6], w[i + 7], w[i + 7]), Float4::Load (h + 2 * i + 12));
         }
         const Float4 sum = (s0 + s1) + (s2 + s3);
         return { static_cast<double> (sum[0] + sum[2]), static_cast<double> (sum[1] + sum[3]) };
@@ -247,7 +247,7 @@ private:
         const float* const a = aTable_.data() + phase * taps;
         const float* const d = dTable_.data() + phase * taps;
         const float* const h = historyF_.data() + write_ * 2;
-        Float4 s0 = Float4::zero(), s1 = Float4::zero(), s2 = Float4::zero(), s3 = Float4::zero();
+        Float4 s0 = Float4::Splat (0.0f), s1 = Float4::Splat (0.0f), s2 = Float4::Splat (0.0f), s3 = Float4::Splat (0.0f);
         for (int i = 0; i < taps; i += 8)
         {
             const float w0 = a[i]     + f32 * d[i];
@@ -258,24 +258,13 @@ private:
             const float w5 = a[i + 5] + f32 * d[i + 5];
             const float w6 = a[i + 6] + f32 * d[i + 6];
             const float w7 = a[i + 7] + f32 * d[i + 7];
-            s0 = Float4::mulAdd (s0, Float4::make (w0, w0, w1, w1), Float4::load (h + 2 * i));
-            s1 = Float4::mulAdd (s1, Float4::make (w2, w2, w3, w3), Float4::load (h + 2 * i + 4));
-            s2 = Float4::mulAdd (s2, Float4::make (w4, w4, w5, w5), Float4::load (h + 2 * i + 8));
-            s3 = Float4::mulAdd (s3, Float4::make (w6, w6, w7, w7), Float4::load (h + 2 * i + 12));
+            s0 = protocodus::dsp::math::MulAdd (s0, Float4::Of (w0, w0, w1, w1), Float4::Load (h + 2 * i));
+            s1 = protocodus::dsp::math::MulAdd (s1, Float4::Of (w2, w2, w3, w3), Float4::Load (h + 2 * i + 4));
+            s2 = protocodus::dsp::math::MulAdd (s2, Float4::Of (w4, w4, w5, w5), Float4::Load (h + 2 * i + 8));
+            s3 = protocodus::dsp::math::MulAdd (s3, Float4::Of (w6, w6, w7, w7), Float4::Load (h + 2 * i + 12));
         }
         const Float4 sum = (s0 + s1) + (s2 + s3);
         return { static_cast<double> (sum[0] + sum[2]), static_cast<double> (sum[1] + sum[3]) };
-    }
-
-    static double bessel (double x) noexcept
-    {
-        double sum = 1.0, term = 1.0;
-        for (int k = 1; k < 24; ++k)
-        {
-            term *= x * x / (4.0 * k * k);
-            sum += term;
-        }
-        return sum;
     }
 
     std::vector<float> aTable_, dTable_, ratTable_;

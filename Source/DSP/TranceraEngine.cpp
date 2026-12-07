@@ -149,7 +149,7 @@ void Engine::prepare (double hostRate, std::uint32_t seed, bool dualCapable)
     hostRate_ = hostRate;
     dualCapable_ = dualCapable;
     resampler_.prepare (hostRate);
-    volAlpha_ = 1.0 - std::exp (-1.0 / (0.005 * std::max (hostRate, 8000.0)));
+    volAlpha_ = 1.0 - protocodus::dsp::math::Exp (-1.0 / (0.005 * std::max (hostRate, 8000.0)));
     output_.prepare (OutputNode::Rack);
     partOutput_[0].prepare (OutputNode::Rack);
     partOutput_[1].prepare (OutputNode::Rack);
@@ -353,9 +353,12 @@ void Engine::setTransport (bool playing, double beatPos) noexcept
                 const int r = std::clamp (s.patch.lfo1.rate, 0, 127);
                 const int divIdx = (r * static_cast<int> (mapping::lfo1SyncBeats.size())) / 128;
                 const double lfoBeats = mapping::lfo1SyncBeats[static_cast<std::size_t> (divIdx)];
-                double cyclePos = std::fmod (std::max (0.0, beatPos), lfoBeats) / lfoBeats;
+                const double b = std::max (0.0, beatPos);
+                double cyclePos = (b - lfoBeats * fastFloor (b / lfoBeats)) / lfoBeats;
                 if (cyclePos < 0.0)
                     cyclePos += 1.0;
+                if (cyclePos >= 1.0)
+                    cyclePos -= 1.0;
                 s.lfo1Phase32 = static_cast<std::uint32_t> (cyclePos * 4294967296.0);
                 evaluateLfo1 (s, false, false, s.lfo1Phase32);
                 updatePartPan (s);
@@ -413,7 +416,7 @@ Patch withVelocity (const Patch& patch, double velocity) noexcept
     if (! m.on)
         return patch;
     Patch p = patch;
-    const int vIdx = std::clamp (static_cast<int> (std::lround (velocity * 127.0)), 0, 127);
+    const int vIdx = std::clamp (static_cast<int> (protocodus::dsp::math::Lround (velocity * 127.0)), 0, 127);
     const int scale = mapping::velocityMatrixFactor (vIdx);
     const auto add = [scale] (int& value, int depth, int lo, int hi)
     {
@@ -1128,8 +1131,8 @@ void Engine::controlVoice (Voice& v, int part, bool advanceTick, bool cvFast) no
     OscillatorPair::Controls c;
     c.wave1 = p.osc1.wave;
     c.wave2 = p.osc2.wave;
-    c.hz1 = 440.0 * std::exp2 ((pitch1 - 69.0) / 12.0);
-    c.hz2 = 440.0 * std::exp2 ((pitch2 - 69.0) / 12.0);
+    c.hz1 = 440.0 * protocodus::dsp::math::Exp2 ((pitch1 - 69.0) / 12.0);
+    c.hz2 = 440.0 * protocodus::dsp::math::Exp2 ((pitch2 - 69.0) / 12.0);
     c.pitchSmoothShift = (v.portaRemain > 0 || (p.pitchLfo != 0 && p.pitchEnvDepth == 0 && bend_ == 0.0)) ? 8 : 6;
     c.ctrl1 = contModActive_ ? std::clamp (unit (p.osc1.ctrl1) + contModCur_.osc1Ctrl1, 0.0, 1.0) : unit (p.osc1.ctrl1);
     c.ctrl2 = contModActive_ ? std::clamp (unit (p.osc1.ctrl2) + contModCur_.osc1Ctrl2, 0.0, 1.0) : unit (p.osc1.ctrl2);
@@ -1158,7 +1161,7 @@ void Engine::controlVoice (Voice& v, int part, bool advanceTick, bool cvFast) no
     v.oscillators.configure (c);
 
     const double velUnit = (p.velocityFilter != 0 || p.velocityAmp != 0)
-                               ? mapping::velocityCurveUnit (static_cast<int> (std::lround (v.velocity * 127.0)))
+                               ? mapping::velocityCurveUnit (static_cast<int> (protocodus::dsp::math::Lround (v.velocity * 127.0)))
                                : v.velocity;
     const double velocityDepth = bipolar (p.velocityFilter) * (velUnit - 0.5) * 5.0;
     const double atCutoffOctaves = aftertouch_ * bipolar (p.aftertouchCutoff) * 4.0;
@@ -1262,12 +1265,12 @@ void Engine::stepContinuousMod (int ticks) noexcept
 {
     if (! contModMoving_ || ticks <= 0)
         return;
-    const double alpha = 1.0 - std::exp (-static_cast<double> (ticks) / 265.0);
+    const double alpha = 1.0 - protocodus::dsp::math::Exp (-static_cast<double> (ticks) / 265.0);
     bool stillMoving = false;
     auto stepField = [alpha, &stillMoving] (double& cur, double target) noexcept
     {
         const double diff = target - cur;
-        if (std::abs (diff) < 1.0e-5)
+        if (fastAbs (diff) < 1.0e-5)
         {
             cur = target;
             return;
@@ -1905,7 +1908,7 @@ void Engine::render (float* left, float* right, int frames,
     wasIdle_ = false;
 
     const double volTarget = volume_;
-    const bool volSteady = std::abs (volCur_ - volTarget) < 1.0e-7;
+    const bool volSteady = fastAbs (volCur_ - volTarget) < 1.0e-7;
     if (volSteady)
         volCur_ = volTarget;
 
@@ -1953,7 +1956,7 @@ void Engine::render (float* left, float* right, int frames,
                         partBRight[pos + i] = static_cast<float> (volCur_ * outB[i].r);
                     }
                 }
-                if (std::abs (volCur_ - volTarget) < 1.0e-7)
+                if (fastAbs (volCur_ - volTarget) < 1.0e-7)
                     volCur_ = volTarget;
             }
             pos += n;
@@ -2011,7 +2014,7 @@ void Engine::render (float* left, float* right, int frames,
                         partBRight[pos + i] = static_cast<float> (volCur_ * partBRight[pos + i]);
                     }
                 }
-                if (std::abs (volCur_ - volTarget) < 1.0e-7)
+                if (fastAbs (volCur_ - volTarget) < 1.0e-7)
                     volCur_ = volTarget;
             }
         }
@@ -2041,7 +2044,7 @@ void Engine::render (float* left, float* right, int frames,
                     std::fill_n (partBRight + pos, sub, 0.0f);
                 }
             }
-            if (! volSteady && std::abs (volCur_ - volTarget) < 1.0e-7)
+            if (! volSteady && fastAbs (volCur_ - volTarget) < 1.0e-7)
                 volCur_ = volTarget;
         }
         pos += sub;

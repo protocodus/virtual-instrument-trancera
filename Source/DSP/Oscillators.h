@@ -27,13 +27,13 @@ inline double bipolarPhase (std::uint32_t phase) noexcept
 
 inline double triangle (double p) noexcept
 {
-    return 1.0 - 4.0 * std::abs (p - 0.5);
+    return 1.0 - 4.0 * fastAbs (p - 0.5);
 }
 
 // Polynomial edge window attenuating discontinuity aliasing near phase wraps.
 inline double aaWindow (double dist, double inc, double mult) noexcept
 {
-    const double a = sat (-mult * std::abs (inc));
+    const double a = sat (-mult * fastAbs (inc));
     const double b = sat (3.0 * a);
     const double c = sat (2.5 * b + 0.09375);
     const double slope = sat (1.0 + 0.3125 * a + 0.6875 * b);
@@ -48,7 +48,7 @@ inline double hfComp (double inc) noexcept
 // OSC 1 Saw: cubic shape warp with anti-aliased edge window and HF lift.
 inline double shapedSawHardware (double p, double inc, double s) noexcept
 {
-    const double win = aaWindow (1.0 - std::abs (p), inc, 4.0);
+    const double win = aaWindow (1.0 - fastAbs (p), inc, 4.0);
     const double poly = sat ((1.5 - 4.0 * s) * p + (4.0 * s - 1.0) * p * p * p);
     return sat (sat (poly * win) * hfComp (inc)) * (23.0 / 32.0);
 }
@@ -67,7 +67,7 @@ inline double shapedTriangleHardware (double p, double s) noexcept
 {
     const double u = 0.5 * p + 0.5;
     const double w = (1.0 - s) * u + s * u * u * u;
-    const double t = 2.0 * std::abs (2.0 * w - 1.0) - 1.0;
+    const double t = 2.0 * fastAbs (2.0 * w - 1.0) - 1.0;
     const double y = sat (t + 4.0 * s * (t * t * t - t));
     return y * (1.0 - 0.5 * s) * (39.0 / 128.0);
 }
@@ -75,8 +75,8 @@ inline double shapedTriangleHardware (double p, double s) noexcept
 // Three-stage anti-aliased variable pulse shaper with DC removal.
 inline double pulseHardware (double p, double inc, double pw) noexcept
 {
-    const double tri = 1.0 - 2.0 * std::abs (p);
-    const double aInc = std::abs (inc);
+    const double tri = 1.0 - 2.0 * fastAbs (p);
+    const double aInc = fastAbs (inc);
     const double dc = sat (2.0 * aInc);
     const double dcOff = pw * sat (1.0 - dc * dc);
     const double raw = sat (tri + dcOff);
@@ -96,44 +96,44 @@ inline double pulseHardware (double p, double inc, double pw) noexcept
 // OSC 1 Triangle Mod: wrapped high-gain triangle with anti-aliased fold window.
 inline double triangleModHardware (double p, double inc, double off) noexcept
 {
-    const double tri = 1.0 - 2.0 * std::abs (p);
+    const double tri = 1.0 - 2.0 * fastAbs (p);
     const double wrapped = wrap2 (tri * (1.125 + off));
-    const double win = aaWindow (1.0 - std::abs (wrapped), inc, 8.0);
+    const double win = aaWindow (1.0 - fastAbs (wrapped), inc, 8.0);
     return wrapped * win * (20.0 / 128.0);
 }
 
 inline double osc2SawHardware (double p, double inc) noexcept
 {
-    const double win = aaWindow (1.0 - std::abs (p), inc, 4.0);
+    const double win = aaWindow (1.0 - fastAbs (p), inc, 4.0);
     return sat (sat (0.5 * p * win) * hfComp (inc));
 }
 
 inline double osc2TriangleHardware (double p) noexcept
 {
-    return 0.625 * (std::abs (p) - 0.5);
+    return 0.625 * (fastAbs (p) - 0.5);
 }
 
 inline double syncSawHardware (double p1, double inc1, double inc2, double ratio) noexcept
 {
-    const double win1 = aaWindow (1.0 - std::abs (p1), inc1, 4.0);
+    const double win1 = aaWindow (1.0 - fastAbs (p1), inc1, 4.0);
     const double p2 = wrap2 (ratio * (p1 + 1.0) - 1.0);
-    const double win2 = aaWindow (1.0 - std::abs (p2), inc2, 4.0);
+    const double win2 = aaWindow (1.0 - fastAbs (p2), inc2, 4.0);
     return sat (sat (0.5 * p2 * win2) * hfComp (inc2) * win1);
 }
 
 inline double syncTriangleHardware (double p1, double inc1, double ratio) noexcept
 {
-    const double win1 = aaWindow (1.0 - std::abs (p1), inc1, 4.0);
+    const double win1 = aaWindow (1.0 - fastAbs (p1), inc1, 4.0);
     const double p2a = wrap2 (ratio * (p1 + 1.0) - 1.0);
     const double p2b = wrap2 (-ratio * (1.0 - p1) - 1.0);
-    const double tA = std::abs (p2a) - 0.5;
-    const double tB = std::abs (p2b) - 0.5;
+    const double tA = fastAbs (p2a) - 0.5;
+    const double tB = fastAbs (p2b) - 0.5;
     return 0.625 * sat ((tA - tB) * win1 + tB);
 }
 
 inline double syncPulseHardware (double p1, double inc1, double inc2, double ratio, double pw) noexcept
 {
-    const double win1 = aaWindow (1.0 - std::abs (p1), inc1, 4.0);
+    const double win1 = aaWindow (1.0 - fastAbs (p1), inc1, 4.0);
     const double p2 = wrap2 (ratio * (p1 + 1.0) - 1.0);
     return pulseHardware (p2, inc2, pw) * win1;
 }
@@ -146,7 +146,7 @@ inline constexpr Q23 wrap24_64 (std::int64_t x) noexcept
 
 inline Q23 aaWindowQ23 (Q23 dist, Q23 inc, std::int32_t mult) noexcept
 {
-    const Q23 a = sat24 (-static_cast<std::int64_t> (mult) * std::abs (inc));
+    const Q23 a = sat24 (-static_cast<std::int64_t> (mult) * abs32 (inc));
     const Q23 b = sat24 (static_cast<std::int64_t> (a) * 3);
     const Q23 c = sat24 (((static_cast<std::int64_t> (b) * 5) >> 1) + 786432);
     const Q23 slope = sat24 (kQ23Max + mul8 (a, 10, 5) + mul8 (b, 22, 5));
@@ -161,7 +161,7 @@ inline Q23 hfCompQ23 (Q23 inc) noexcept
 
 inline Q23 shapedSawQ23 (Q23 p, Q23 inc, Q23 s) noexcept
 {
-    const Q23 win = aaWindowQ23 (std::max<Q23> (0, kQ23Max - std::abs (p)), inc, 4);
+    const Q23 win = aaWindowQ23 (std::max<Q23> (0, kQ23Max - abs32 (p)), inc, 4);
     const Q23 p2 = mulQ23 (p, p);
     const Q23 p3 = mulQ23 (p2, p);
     const std::int64_t s4 = static_cast<std::int64_t> (s) * 4;
@@ -189,8 +189,8 @@ inline Q23 shapedTriangleQ23 (Q23 p, Q23 s) noexcept
 
 inline Q23 pulseQ23 (Q23 p, Q23 inc, Q23 pw) noexcept
 {
-    const Q23 tri = sat24 (kQ23Max - (static_cast<std::int64_t> (std::abs (p)) * 2));
-    const Q23 aInc = std::abs (inc);
+    const Q23 tri = sat24 (kQ23Max - (static_cast<std::int64_t> (abs32 (p)) * 2));
+    const Q23 aInc = abs32 (inc);
     const Q23 dc = sat24 (static_cast<std::int64_t> (aInc) * 2);
     const Q23 dcOff = mulQ23 (pw, sat24 (kQ23Max - mulQ23 (dc, dc)));
     const Q23 raw = sat24 (tri + dcOff);
@@ -212,16 +212,16 @@ inline Q23 pulseQ23 (Q23 p, Q23 inc, Q23 pw) noexcept
 
 inline Q23 triangleModQ23 (Q23 p, Q23 inc, Q23 off) noexcept
 {
-    const Q23 tri = sat24 (kQ23Max - (static_cast<std::int64_t> (std::abs (p)) * 2));
+    const Q23 tri = sat24 (kQ23Max - (static_cast<std::int64_t> (abs32 (p)) * 2));
     const std::int64_t gain = (static_cast<std::int64_t> (9) << 20) + off;
     const Q23 wrapped = wrap24_64 ((static_cast<std::int64_t> (tri) * gain) >> 23);
-    const Q23 win = aaWindowQ23 (std::max<Q23> (0, kQ23Max - std::abs (wrapped)), inc, 8);
+    const Q23 win = aaWindowQ23 (std::max<Q23> (0, kQ23Max - abs32 (wrapped)), inc, 8);
     return mul8 (mulQ23 (wrapped, win), 20, 7);
 }
 
 inline Q23 osc2SawQ23 (Q23 p, Q23 inc) noexcept
 {
-    const Q23 win = aaWindowQ23 (std::max<Q23> (0, kQ23Max - std::abs (p)), inc, 4);
+    const Q23 win = aaWindowQ23 (std::max<Q23> (0, kQ23Max - abs32 (p)), inc, 4);
     const Q23 base = sat24 (mulQ23 (p >> 1, win));
     return sat24 ((static_cast<std::int64_t> (base) * hfCompQ23 (inc)) >> 21);
 }
@@ -236,7 +236,7 @@ struct SawWindowCoeffs
 
 inline SawWindowCoeffs makeSawWindowCoeffs (Q23 inc, std::int32_t mult) noexcept
 {
-    const Q23 a = sat24 (-static_cast<std::int64_t> (mult) * std::abs (inc));
+    const Q23 a = sat24 (-static_cast<std::int64_t> (mult) * abs32 (inc));
     const Q23 b = sat24 (static_cast<std::int64_t> (a) * 3);
     const Q23 c = sat24 (((static_cast<std::int64_t> (b) * 5) >> 1) + 786432);
     const Q23 slope = sat24 (kQ23Max + mul8 (a, 10, 5) + mul8 (b, 22, 5));
@@ -272,14 +272,14 @@ inline Q23 osc2SawFastQ23 (Q23 p, const SawWindowCoeffs& w) noexcept
 
 inline Q23 osc2TriangleQ23 (Q23 p) noexcept
 {
-    return mul8 (std::abs (p) - (kQ23One >> 1), 5, 3);
+    return mul8 (abs32 (p) - (kQ23One >> 1), 5, 3);
 }
 
 inline Q23 syncSawQ23 (Q23 p1, Q23 inc1, Q23 inc2, std::int64_t ratioQ16) noexcept
 {
-    const Q23 win1 = aaWindowQ23 (std::max<Q23> (0, kQ23Max - std::abs (p1)), inc1, 4);
+    const Q23 win1 = aaWindowQ23 (std::max<Q23> (0, kQ23Max - abs32 (p1)), inc1, 4);
     const Q23 p2 = wrap24_64 (((static_cast<std::int64_t> (p1) + kQ23One) * ratioQ16 >> 16) - kQ23One);
-    const Q23 win2 = aaWindowQ23 (std::max<Q23> (0, kQ23Max - std::abs (p2)), inc2, 4);
+    const Q23 win2 = aaWindowQ23 (std::max<Q23> (0, kQ23Max - abs32 (p2)), inc2, 4);
     const Q23 base = sat24 (mulQ23 (p2 >> 1, win2));
     const std::int64_t lifted = (static_cast<std::int64_t> (base) * hfCompQ23 (inc2)) >> 21;
     return sat24 ((lifted * win1) >> 23);
@@ -287,18 +287,18 @@ inline Q23 syncSawQ23 (Q23 p1, Q23 inc1, Q23 inc2, std::int64_t ratioQ16) noexce
 
 inline Q23 syncTriangleQ23 (Q23 p1, Q23 inc1, std::int64_t ratioQ16) noexcept
 {
-    const Q23 win1 = aaWindowQ23 (std::max<Q23> (0, kQ23Max - std::abs (p1)), inc1, 4);
+    const Q23 win1 = aaWindowQ23 (std::max<Q23> (0, kQ23Max - abs32 (p1)), inc1, 4);
     const Q23 p2a = wrap24_64 (((static_cast<std::int64_t> (p1) + kQ23One) * ratioQ16 >> 16) - kQ23One);
     const Q23 p2b = wrap24_64 ((-(static_cast<std::int64_t> (kQ23One) - p1) * ratioQ16 >> 16) - kQ23One);
-    const Q23 tA = std::abs (p2a) - (kQ23One >> 1);
-    const Q23 tB = std::abs (p2b) - (kQ23One >> 1);
+    const Q23 tA = abs32 (p2a) - (kQ23One >> 1);
+    const Q23 tB = abs32 (p2b) - (kQ23One >> 1);
     const Q23 folded = sat24 (mulQ23 (tA - tB, win1) + tB);
     return mul8 (folded, 5, 3);
 }
 
 inline Q23 syncPulseQ23 (Q23 p1, Q23 inc1, Q23 inc2, std::int64_t ratioQ16, Q23 pw) noexcept
 {
-    const Q23 win1 = aaWindowQ23 (std::max<Q23> (0, kQ23Max - std::abs (p1)), inc1, 4);
+    const Q23 win1 = aaWindowQ23 (std::max<Q23> (0, kQ23Max - abs32 (p1)), inc1, 4);
     const Q23 p2 = wrap24_64 (((static_cast<std::int64_t> (p1) + kQ23One) * ratioQ16 >> 16) - kQ23One);
     return mulQ23 (pulseQ23 (p2, inc2, pw), win1);
 }
@@ -326,7 +326,7 @@ public:
     void configure (double hz, double detune, double mix) noexcept
     {
         hz_ = std::max (hz, 1.0);
-        centreStepTarget_ = static_cast<std::int32_t> (std::floor (std::clamp (hz_ / kEngineRate, 0.0, 0.499) * 16777216.0));
+        centreStepTarget_ = static_cast<std::int32_t> (fastFloor (std::clamp (hz_ / kEngineRate, 0.0, 0.499) * 16777216.0));
         detuneTarget_ = toQ23 (mapping::superDetuneReg (detune));
         mixTarget_ = toQ23 (mapping::superMixSide (mix));
         const double inc = std::clamp (2.0 * hz_ / kEngineRate, 1.0e-5, 0.99);
@@ -411,10 +411,10 @@ public:
         if (i >= n)
             return;
 
-        Int32x4 phLo = Int32x4::make (phase_[0], phase_[1], phase_[2], phase_[3]);
-        Int32x4 phHi = Int32x4::make (phase_[4], phase_[5], phase_[6], 0);
-        const Int32x4 stLo = Int32x4::make (step_[0], step_[1], step_[2], step_[3]);
-        const Int32x4 stHi = Int32x4::make (step_[4], step_[5], step_[6], 0);
+        Int32x4 phLo = Int32x4::Of (phase_[0], phase_[1], phase_[2], phase_[3]);
+        Int32x4 phHi = Int32x4::Of (phase_[4], phase_[5], phase_[6], 0);
+        const Int32x4 stLo = Int32x4::Of (step_[0], step_[1], step_[2], step_[3]);
+        const Int32x4 stHi = Int32x4::Of (step_[4], step_[5], step_[6], 0);
         const std::int32_t mxQ15 = mixQ15_;
         const std::int32_t attHi = attenSplit_.hi, attLo = attenSplit_.lo;
         const std::int32_t fHi = fSplit_.hi, fLo = fSplit_.lo;
@@ -459,36 +459,36 @@ public:
         if (n <= 0)
             return;
 
-        Int32x4 ph0 = Int32x4::make (s[0]->phase_[0], s[1]->phase_[0], s[2]->phase_[0], s[3]->phase_[0]);
-        Int32x4 ph1 = Int32x4::make (s[0]->phase_[1], s[1]->phase_[1], s[2]->phase_[1], s[3]->phase_[1]);
-        Int32x4 ph2 = Int32x4::make (s[0]->phase_[2], s[1]->phase_[2], s[2]->phase_[2], s[3]->phase_[2]);
-        Int32x4 ph3 = Int32x4::make (s[0]->phase_[3], s[1]->phase_[3], s[2]->phase_[3], s[3]->phase_[3]);
-        Int32x4 ph4 = Int32x4::make (s[0]->phase_[4], s[1]->phase_[4], s[2]->phase_[4], s[3]->phase_[4]);
-        Int32x4 ph5 = Int32x4::make (s[0]->phase_[5], s[1]->phase_[5], s[2]->phase_[5], s[3]->phase_[5]);
-        Int32x4 ph6 = Int32x4::make (s[0]->phase_[6], s[1]->phase_[6], s[2]->phase_[6], s[3]->phase_[6]);
+        Int32x4 ph0 = Int32x4::Of (s[0]->phase_[0], s[1]->phase_[0], s[2]->phase_[0], s[3]->phase_[0]);
+        Int32x4 ph1 = Int32x4::Of (s[0]->phase_[1], s[1]->phase_[1], s[2]->phase_[1], s[3]->phase_[1]);
+        Int32x4 ph2 = Int32x4::Of (s[0]->phase_[2], s[1]->phase_[2], s[2]->phase_[2], s[3]->phase_[2]);
+        Int32x4 ph3 = Int32x4::Of (s[0]->phase_[3], s[1]->phase_[3], s[2]->phase_[3], s[3]->phase_[3]);
+        Int32x4 ph4 = Int32x4::Of (s[0]->phase_[4], s[1]->phase_[4], s[2]->phase_[4], s[3]->phase_[4]);
+        Int32x4 ph5 = Int32x4::Of (s[0]->phase_[5], s[1]->phase_[5], s[2]->phase_[5], s[3]->phase_[5]);
+        Int32x4 ph6 = Int32x4::Of (s[0]->phase_[6], s[1]->phase_[6], s[2]->phase_[6], s[3]->phase_[6]);
 
-        const Int32x4 st0 = Int32x4::make (s[0]->step_[0], s[1]->step_[0], s[2]->step_[0], s[3]->step_[0]);
-        const Int32x4 st1 = Int32x4::make (s[0]->step_[1], s[1]->step_[1], s[2]->step_[1], s[3]->step_[1]);
-        const Int32x4 st2 = Int32x4::make (s[0]->step_[2], s[1]->step_[2], s[2]->step_[2], s[3]->step_[2]);
-        const Int32x4 st3 = Int32x4::make (s[0]->step_[3], s[1]->step_[3], s[2]->step_[3], s[3]->step_[3]);
-        const Int32x4 st4 = Int32x4::make (s[0]->step_[4], s[1]->step_[4], s[2]->step_[4], s[3]->step_[4]);
-        const Int32x4 st5 = Int32x4::make (s[0]->step_[5], s[1]->step_[5], s[2]->step_[5], s[3]->step_[5]);
-        const Int32x4 st6 = Int32x4::make (s[0]->step_[6], s[1]->step_[6], s[2]->step_[6], s[3]->step_[6]);
+        const Int32x4 st0 = Int32x4::Of (s[0]->step_[0], s[1]->step_[0], s[2]->step_[0], s[3]->step_[0]);
+        const Int32x4 st1 = Int32x4::Of (s[0]->step_[1], s[1]->step_[1], s[2]->step_[1], s[3]->step_[1]);
+        const Int32x4 st2 = Int32x4::Of (s[0]->step_[2], s[1]->step_[2], s[2]->step_[2], s[3]->step_[2]);
+        const Int32x4 st3 = Int32x4::Of (s[0]->step_[3], s[1]->step_[3], s[2]->step_[3], s[3]->step_[3]);
+        const Int32x4 st4 = Int32x4::Of (s[0]->step_[4], s[1]->step_[4], s[2]->step_[4], s[3]->step_[4]);
+        const Int32x4 st5 = Int32x4::Of (s[0]->step_[5], s[1]->step_[5], s[2]->step_[5], s[3]->step_[5]);
+        const Int32x4 st6 = Int32x4::Of (s[0]->step_[6], s[1]->step_[6], s[2]->step_[6], s[3]->step_[6]);
 
-        const Int32x4 mixQ15 = Int32x4::make (s[0]->mixQ15_, s[1]->mixQ15_, s[2]->mixQ15_, s[3]->mixQ15_);
-        const Int32x4 attHi = Int32x4::make (s[0]->attenSplit_.hi, s[1]->attenSplit_.hi, s[2]->attenSplit_.hi, s[3]->attenSplit_.hi);
-        const Int32x4 attLo = Int32x4::make (s[0]->attenSplit_.lo, s[1]->attenSplit_.lo, s[2]->attenSplit_.lo, s[3]->attenSplit_.lo);
-        const Int32x4 fHi = Int32x4::make (s[0]->fSplit_.hi, s[1]->fSplit_.hi, s[2]->fSplit_.hi, s[3]->fSplit_.hi);
-        const Int32x4 fLo = Int32x4::make (s[0]->fSplit_.lo, s[1]->fSplit_.lo, s[2]->fSplit_.lo, s[3]->fSplit_.lo);
+        const Int32x4 mixQ15 = Int32x4::Of (s[0]->mixQ15_, s[1]->mixQ15_, s[2]->mixQ15_, s[3]->mixQ15_);
+        const Int32x4 attHi = Int32x4::Of (s[0]->attenSplit_.hi, s[1]->attenSplit_.hi, s[2]->attenSplit_.hi, s[3]->attenSplit_.hi);
+        const Int32x4 attLo = Int32x4::Of (s[0]->attenSplit_.lo, s[1]->attenSplit_.lo, s[2]->attenSplit_.lo, s[3]->attenSplit_.lo);
+        const Int32x4 fHi = Int32x4::Of (s[0]->fSplit_.hi, s[1]->fSplit_.hi, s[2]->fSplit_.hi, s[3]->fSplit_.hi);
+        const Int32x4 fLo = Int32x4::Of (s[0]->fSplit_.lo, s[1]->fSplit_.lo, s[2]->fSplit_.lo, s[3]->fSplit_.lo);
 
-        Int32x4 low1 = Int32x4::make (s[0]->low1_, s[1]->low1_, s[2]->low1_, s[3]->low1_);
-        Int32x4 band1 = Int32x4::make (s[0]->band1_, s[1]->band1_, s[2]->band1_, s[3]->band1_);
-        Int32x4 low2 = Int32x4::make (s[0]->low2_, s[1]->low2_, s[2]->low2_, s[3]->low2_);
-        Int32x4 band2 = Int32x4::make (s[0]->band2_, s[1]->band2_, s[2]->band2_, s[3]->band2_);
+        Int32x4 low1 = Int32x4::Of (s[0]->low1_, s[1]->low1_, s[2]->low1_, s[3]->low1_);
+        Int32x4 band1 = Int32x4::Of (s[0]->band1_, s[1]->band1_, s[2]->band1_, s[3]->band1_);
+        Int32x4 low2 = Int32x4::Of (s[0]->low2_, s[1]->low2_, s[2]->low2_, s[3]->low2_);
+        Int32x4 band2 = Int32x4::Of (s[0]->band2_, s[1]->band2_, s[2]->band2_, s[3]->band2_);
 
-        const Int32x4 c25 = Int32x4::splat (25);
-        const Int32x4 c20 = Int32x4::splat (20);
-        const Int32x4 c116 = Int32x4::splat (116);
+        const Int32x4 c25 = Int32x4::Splat (25);
+        const Int32x4 c20 = Int32x4::Splat (20);
+        const Int32x4 c116 = Int32x4::Splat (116);
         Q23* const o0 = out[0]; Q23* const o1 = out[1]; Q23* const o2 = out[2]; Q23* const o3 = out[3];
         Int32x4 before3 = ph3;
 
@@ -689,7 +689,7 @@ public:
     void configure (double hz, double harmonics, double amount) noexcept
     {
         const double d = std::clamp (kEngineRate / std::max (hz, 15.0), 2.0, static_cast<double> (size - 3));
-        d1TargetQ16_ = static_cast<std::int32_t> (std::llround (d * 65536.0));
+        d1TargetQ16_ = static_cast<std::int32_t> (protocodus::dsp::math::RoundToInt64 (d * 65536.0));
         hTarget_ = toQ23 (mapping::feedbackHarmonics (harmonics));
         amtTarget_ = toQ23 (mapping::feedbackAmount (amount));
         if (fresh_)
@@ -1174,10 +1174,10 @@ public:
                                  && ops[0]->c_.wave2 == Wave2::Saw && ops[1]->c_.wave2 == Wave2::Saw
                                  && ops[2]->c_.wave2 == Wave2::Saw && ops[3]->c_.wave2 == Wave2::Saw;
 
-        const Int32x4 invHi = Int32x4::make (ops[0]->invBalSplit_.hi, ops[1]->invBalSplit_.hi, ops[2]->invBalSplit_.hi, ops[3]->invBalSplit_.hi);
-        const Int32x4 invLo = Int32x4::make (ops[0]->invBalSplit_.lo, ops[1]->invBalSplit_.lo, ops[2]->invBalSplit_.lo, ops[3]->invBalSplit_.lo);
-        const Int32x4 balHi = Int32x4::make (ops[0]->balSplit_.hi, ops[1]->balSplit_.hi, ops[2]->balSplit_.hi, ops[3]->balSplit_.hi);
-        const Int32x4 balLo = Int32x4::make (ops[0]->balSplit_.lo, ops[1]->balSplit_.lo, ops[2]->balSplit_.lo, ops[3]->balSplit_.lo);
+        const Int32x4 invHi = Int32x4::Of (ops[0]->invBalSplit_.hi, ops[1]->invBalSplit_.hi, ops[2]->invBalSplit_.hi, ops[3]->invBalSplit_.hi);
+        const Int32x4 invLo = Int32x4::Of (ops[0]->invBalSplit_.lo, ops[1]->invBalSplit_.lo, ops[2]->invBalSplit_.lo, ops[3]->invBalSplit_.lo);
+        const Int32x4 balHi = Int32x4::Of (ops[0]->balSplit_.hi, ops[1]->balSplit_.hi, ops[2]->balSplit_.hi, ops[3]->balSplit_.hi);
+        const Int32x4 balLo = Int32x4::Of (ops[0]->balSplit_.lo, ops[1]->balSplit_.lo, ops[2]->balSplit_.lo, ops[3]->balSplit_.lo);
 
         SuperSaw* const supers[4] { &ops[0]->super_, &ops[1]->super_, &ops[2]->super_, &ops[3]->super_ };
         Q23* const o0 = out[0]; Q23* const o1 = out[1]; Q23* const o2 = out[2]; Q23* const o3 = out[3];
@@ -1197,7 +1197,7 @@ public:
                 std::array<std::int64_t, 4> dcAcc { ops[0]->dcAcc_, ops[1]->dcAcc_, ops[2]->dcAcc_, ops[3]->dcAcc_ };
                 for (int k = 0; k < sub; ++k)
                 {
-                    const Int32x4 fVec = Int32x4::make (first[0][k], first[1][k], first[2][k], first[3][k]);
+                    const Int32x4 fVec = Int32x4::Of (first[0][k], first[1][k], first[2][k], first[3][k]);
                     const Int32x4 mix = sat24x4 (mulSplit15x4 (fVec, invHi, invLo));
                     o0[i + k] = stepDcBlock2048 (mix[0], dcAcc[0]);
                     o1[i + k] = stepDcBlock2048 (mix[1], dcAcc[1]);
@@ -1209,20 +1209,20 @@ public:
             }
             else if (allWave2Saw)
             {
-                Int32x4 p2 = Int32x4::make (ops[0]->p2_, ops[1]->p2_, ops[2]->p2_, ops[3]->p2_);
-                const Int32x4 inc2 = Int32x4::make (ops[0]->inc2_, ops[1]->inc2_, ops[2]->inc2_, ops[3]->inc2_);
+                Int32x4 p2 = Int32x4::Of (ops[0]->p2_, ops[1]->p2_, ops[2]->p2_, ops[3]->p2_);
+                const Int32x4 inc2 = Int32x4::Of (ops[0]->inc2_, ops[1]->inc2_, ops[2]->inc2_, ops[3]->inc2_);
                 std::array<std::int64_t, 4> dcAcc { ops[0]->dcAcc_, ops[1]->dcAcc_, ops[2]->dcAcc_, ops[3]->dcAcc_ };
-                Int32x4 lastSec = Int32x4::zero();
+                Int32x4 lastSec = Int32x4::Splat (0);
                 for (int k = 0; k < sub; ++k)
                 {
                     p2 = wrap24x4 (p2 + inc2);
-                    const Int32x4 sec = Int32x4::make (
+                    const Int32x4 sec = Int32x4::Of (
                         osc::osc2SawFastQ23 (p2[0], ops[0]->osc2SawWin_),
                         osc::osc2SawFastQ23 (p2[1], ops[1]->osc2SawWin_),
                         osc::osc2SawFastQ23 (p2[2], ops[2]->osc2SawWin_),
                         osc::osc2SawFastQ23 (p2[3], ops[3]->osc2SawWin_));
                     lastSec = sec;
-                    const Int32x4 fVec = Int32x4::make (first[0][k], first[1][k], first[2][k], first[3][k]);
+                    const Int32x4 fVec = Int32x4::Of (first[0][k], first[1][k], first[2][k], first[3][k]);
                     const Int32x4 mix = sat24x4 (mulSplit15x4 (fVec, invHi, invLo) + mulSplit15x4 (sec, balHi, balLo));
                     o0[i + k] = stepDcBlock2048 (mix[0], dcAcc[0]);
                     o1[i + k] = stepDcBlock2048 (mix[1], dcAcc[1]);

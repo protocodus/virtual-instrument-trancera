@@ -158,7 +158,7 @@ public:
             next = std::min (next, gateRemainD_);
         if (next <= 0.0)
             return 0;
-        return std::max (1, static_cast<int> (std::floor (next)));
+        return std::max (1, static_cast<int> (fastFloor (next)));
     }
 
     Event advance (int ticks) noexcept

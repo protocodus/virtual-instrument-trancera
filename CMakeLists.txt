@@ -4,7 +4,7 @@ if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin" AND NOT DEFINED CMAKE_OSX_DEPLOYMENT
     set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum supported macOS version")
 endif()
 
-project(Trancera VERSION 0.9.9 LANGUAGES CXX)
+project(Trancera VERSION 0.9.10 LANGUAGES CXX)
 
 # Source/DSP is C++17 and JUCE-free: the Rack Extension compiles it directly.
 set(CMAKE_CXX_STANDARD 17)
@@ -26,6 +26,16 @@ add_library(TranceraDSP STATIC Source/DSP/TranceraEngine.cpp Source/DSP/Trancera
 target_include_directories(TranceraDSP PUBLIC Source/DSP)
 target_link_libraries(TranceraDSP PUBLIC Protocodus::DSP)
 target_compile_options(TranceraDSP PRIVATE -Wall -Wextra -Wpedantic -Wshadow)
+
+# Rack phdsp64 compile check on the Rack translation units (TranceraSysEx.cpp is desktop/offline only).
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    add_library(TranceraDSPCxx17 OBJECT Source/DSP/TranceraEngine.cpp Source/DSP/TranceraControls.cpp)
+    target_link_libraries(TranceraDSPCxx17 PRIVATE TranceraDSP)
+    target_compile_options(TranceraDSPCxx17 PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti -fno-builtin)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_compile_options(TranceraDSPCxx17 PRIVATE -Wglobal-constructors -Wexit-time-destructors)
+    endif()
+endif()
 
 add_executable(TranceraTests Tests/EngineTests.cpp)
 target_link_libraries(TranceraTests PRIVATE TranceraDSP)

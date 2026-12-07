@@ -314,14 +314,14 @@ private:
     template <bool Steep, FilterType Type>
     static void run4BlockImpl (Filter* const f[4], Q23* const bufs[4], int n) noexcept
     {
-        Int32x4 low0 = Int32x4::make (f[0]->low_[0], f[1]->low_[0], f[2]->low_[0], f[3]->low_[0]);
-        Int32x4 band0 = Int32x4::make (f[0]->band_[0], f[1]->band_[0], f[2]->band_[0], f[3]->band_[0]);
-        Int32x4 low1 = Int32x4::make (f[0]->low_[1], f[1]->low_[1], f[2]->low_[1], f[3]->low_[1]);
-        Int32x4 band1 = Int32x4::make (f[0]->band_[1], f[1]->band_[1], f[2]->band_[1], f[3]->band_[1]);
-        Int32x4 s1Prev = Int32x4::make (f[0]->stage1Prev_, f[1]->stage1Prev_, f[2]->stage1Prev_, f[3]->stage1Prev_);
+        Int32x4 low0 = Int32x4::Of (f[0]->low_[0], f[1]->low_[0], f[2]->low_[0], f[3]->low_[0]);
+        Int32x4 band0 = Int32x4::Of (f[0]->band_[0], f[1]->band_[0], f[2]->band_[0], f[3]->band_[0]);
+        Int32x4 low1 = Int32x4::Of (f[0]->low_[1], f[1]->low_[1], f[2]->low_[1], f[3]->low_[1]);
+        Int32x4 band1 = Int32x4::Of (f[0]->band_[1], f[1]->band_[1], f[2]->band_[1], f[3]->band_[1]);
+        Int32x4 s1Prev = Int32x4::Of (f[0]->stage1Prev_, f[1]->stage1Prev_, f[2]->stage1Prev_, f[3]->stage1Prev_);
 
-        Int32x4 fQ15 = Int32x4::make (f[0]->fQ15_, f[1]->fQ15_, f[2]->fQ15_, f[3]->fQ15_);
-        Int32x4 qQ15 = Int32x4::make (f[0]->qQ15_, f[1]->qQ15_, f[2]->qQ15_, f[3]->qQ15_);
+        Int32x4 fQ15 = Int32x4::Of (f[0]->fQ15_, f[1]->fQ15_, f[2]->fQ15_, f[3]->fQ15_);
+        Int32x4 qQ15 = Int32x4::Of (f[0]->qQ15_, f[1]->qQ15_, f[2]->qQ15_, f[3]->qQ15_);
 
         const bool fAny = f[0]->fMoving_ || f[1]->fMoving_ || f[2]->fMoving_ || f[3]->fMoving_;
         const bool qAny = f[0]->qMoving_ || f[1]->qMoving_ || f[2]->qMoving_ || f[3]->qMoving_;
@@ -333,7 +333,7 @@ private:
         const bool compAny = ! Steep && (f[0]->compMoving_ || f[1]->compMoving_ || f[2]->compMoving_ || f[3]->compMoving_);
         std::array<Q23, 4> compCur { f[0]->comp12_, f[1]->comp12_, f[2]->comp12_, f[3]->comp12_ };
         const std::array<Q23, 4> compTgt { f[0]->comp12Target_, f[1]->comp12Target_, f[2]->comp12Target_, f[3]->comp12Target_ };
-        Int32x4 compQ15 = Int32x4::make (f[0]->comp12Q15_, f[1]->comp12Q15_, f[2]->comp12Q15_, f[3]->comp12Q15_);
+        Int32x4 compQ15 = Int32x4::Of (f[0]->comp12Q15_, f[1]->comp12Q15_, f[2]->comp12Q15_, f[3]->comp12Q15_);
 
         for (int i = 0; i < n; ++i)
         {
@@ -342,17 +342,17 @@ private:
                 for (int k = 0; k < 4; ++k)
                     if (fCur[static_cast<std::size_t> (k)] != fTgt[static_cast<std::size_t> (k)])
                         fCur[static_cast<std::size_t> (k)] = stepTowardsQ15 (fCur[static_cast<std::size_t> (k)], fTgt[static_cast<std::size_t> (k)], f[k]->fAlphaQ15_, 8192, kQ23Max);
-                fQ15 = Int32x4::make (fCur[0] >> 8, fCur[1] >> 8, fCur[2] >> 8, fCur[3] >> 8);
+                fQ15 = Int32x4::Of (fCur[0] >> 8, fCur[1] >> 8, fCur[2] >> 8, fCur[3] >> 8);
             }
             if (qAny)
             {
                 for (int k = 0; k < 4; ++k)
                     if (qCur[static_cast<std::size_t> (k)] != qTgt[static_cast<std::size_t> (k)])
                         qCur[static_cast<std::size_t> (k)] = stepTowardsQ15 (qCur[static_cast<std::size_t> (k)], qTgt[static_cast<std::size_t> (k)], f[k]->qAlphaQ15_, 0, kQ23One >> 1);
-                qQ15 = Int32x4::make (qCur[0] >> 8, qCur[1] >> 8, qCur[2] >> 8, qCur[3] >> 8);
+                qQ15 = Int32x4::Of (qCur[0] >> 8, qCur[1] >> 8, qCur[2] >> 8, qCur[3] >> 8);
             }
 
-            const Int32x4 x = Int32x4::make (bufs[0][i], bufs[1][i], bufs[2][i], bufs[3][i]);
+            const Int32x4 x = Int32x4::Of (bufs[0][i], bufs[1][i], bufs[2][i], bufs[3][i]);
             low0 = sat24x4 (low0 + mulQ15x4 (band0, fQ15));
             const Int32x4 h0 = sat24x4 (x - sat24x4 (low0 + mulQ15x2x4 (band0, qQ15)));
             band0 = sat24x4 (band0 + mulQ15x4 (h0, fQ15));
@@ -366,7 +366,7 @@ private:
                     for (int k = 0; k < 4; ++k)
                         if (compCur[static_cast<std::size_t> (k)] != compTgt[static_cast<std::size_t> (k)])
                             compCur[static_cast<std::size_t> (k)] = stepTowardsQ15 (compCur[static_cast<std::size_t> (k)], compTgt[static_cast<std::size_t> (k)], f[k]->qAlphaQ15_, 0, kQ23One);
-                    compQ15 = Int32x4::make (compCur[0] >> 8, compCur[1] >> 8, compCur[2] >> 8, compCur[3] >> 8);
+                    compQ15 = Int32x4::Of (compCur[0] >> 8, compCur[1] >> 8, compCur[2] >> 8, compCur[3] >> 8);
                 }
                 out = sat24x4 (mulQ15x4 (y, compQ15));
             }
