@@ -119,7 +119,7 @@ private:
         ToneControl tone, toneR;
         Delay delay;
         Chorus chorus;
-        Random lfoRandom;
+        Random lfoRandom { 0 };
         std::array<HeldNote, 128> keys {};
         int keyCount { 0 };
         std::uint32_t lfo1Phase32 { 0 }, lfo1Step32 { 0 };

@@ -754,7 +754,7 @@ void Engine::startPart (int part, int note, int velocity) noexcept
     {
         s.lfo1Phase32 = 0u;
         if (s.patch.lfo1.wave == LfoWave::SampleHold)
-            s.lfoHeld = s.lfoRandom.bipolarValue();
+            s.lfoHeld = s.lfoRandom.Bipolar();
         evaluateLfo1 (s, false, false, s.lfo1Phase32);
         updatePartPan (s);
     }
@@ -1244,7 +1244,7 @@ void Engine::control() noexcept
         const bool wrapped = s.lfo1Phase32 < prevPhase;
         const bool halfToggle = wrapped || (((prevPhase ^ s.lfo1Phase32) & 0x80000000u) != 0u);
         if (halfToggle)
-            s.lfoHeld = s.lfoRandom.bipolarValue();
+            s.lfoHeld = s.lfoRandom.Bipolar();
 
         evaluateLfo1 (s, wrapped, halfToggle, s.lfo1Phase32);
         s.lfo2Phase = static_cast<std::uint16_t> (s.lfo2Phase + s.lfo2Step);

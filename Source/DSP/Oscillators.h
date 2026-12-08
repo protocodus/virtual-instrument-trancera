@@ -310,7 +310,7 @@ public:
     void trigger (Random& random) noexcept
     {
         for (auto& phase : phase_)
-            phase = wrap24 (static_cast<std::int32_t> (random.next() >> 8));
+            phase = wrap24 (static_cast<std::int32_t> (random.Next() >> 40));
         low1_ = band1_ = low2_ = band2_ = 0;
         wrapped_ = false;
         detuneMoving_ = mixMoving_ = pitchMoving_ = false;
@@ -583,8 +583,8 @@ public:
 
     void reset (Random& random) noexcept
     {
-        s1_ = wrap24 (static_cast<std::int32_t> (random.next() >> 8));
-        s2_ = wrap24 (static_cast<std::int32_t> (random.next() >> 8)) >> 1;
+        s1_ = wrap24 (static_cast<std::int32_t> (random.Next() >> 40));
+        s2_ = wrap24 (static_cast<std::int32_t> (random.Next() >> 40)) >> 1;
         low1_ = band1_ = low2_ = band2_ = 0;
         fMoving_ = qMoving_ = false;
         fresh_ = true;
@@ -788,8 +788,8 @@ public:
             last2_ = 0;
             dcAcc_ = 0;
             noise_.reset (random);
-            noise2S1_ = wrap24 (static_cast<std::int32_t> (random.next() >> 8));
-            noise2S2_ = wrap24 (static_cast<std::int32_t> (random.next() >> 8)) >> 1;
+            noise2S1_ = wrap24 (static_cast<std::int32_t> (random.Next() >> 40));
+            noise2S2_ = wrap24 (static_cast<std::int32_t> (random.Next() >> 40)) >> 1;
             feedback_.reset();
             shapeMoving_ = pw2Moving_ = balMoving_ = pitchMoving_ = fmMoving_ = false;
             modeFade_ = 0;

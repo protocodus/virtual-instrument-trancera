@@ -423,7 +423,7 @@ void effects()
 void stability()
 {
     Random random (99);
-    const auto byte = [&] { return static_cast<int> (random.next() % 128u); };
+    const auto byte = [&] { return static_cast<int> (random.Next() % 128u); };
     const auto signed7 = [&] { return byte() - 64; };
     Engine e;
     e.prepare (48000);

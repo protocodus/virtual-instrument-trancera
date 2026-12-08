@@ -4,6 +4,7 @@
 
 #include "ProtocodusDSP/Math/Builtins.h"
 #include "ProtocodusDSP/Math/FastMath.h"
+#include "ProtocodusDSP/Math/Random.h"
 #include "ProtocodusDSP/Math/Simd.h"
 
 #include <algorithm>
@@ -80,25 +81,7 @@ inline double onePole (double hz, double rate = kEngineRate) noexcept
     return 1.0 - protocodus::dsp::math::Exp (-kTwoPi * hz / rate);
 }
 
-class Random
-{
-public:
-    Random() noexcept : Random (1u) {}
-    explicit Random (std::uint32_t seed) noexcept : state_ (seed ? seed : 1u) {}
-
-    std::uint32_t next() noexcept
-    {
-        state_ ^= state_ << 13;
-        state_ ^= state_ >> 17;
-        state_ ^= state_ << 5;
-        return state_;
-    }
-
-    double bipolarValue() noexcept { return next() * (1.0 / 2147483648.0) - 1.0; }
-
-private:
-    std::uint32_t state_;
-};
+using Random = protocodus::dsp::math::Random;
 
 // Signed 24-bit Q23 fixed-point word representing [-1.0, +1.0 - 2^-23].
 using Q23 = std::int32_t;
