@@ -5,6 +5,7 @@
 #include "../Source/DSP/TranceraEngine.h"
 #include "../Source/DSP/TranceraSysEx.h"
 
+#include <memory>
 #include <algorithm>
 #include <complex>
 #include <cstdio>
@@ -262,7 +263,8 @@ void circuit()
 
 std::vector<double> renderNote (const Patch& patch, double rate, double seconds, int note = 69, int block = 256)
 {
-    Engine e;
+    auto eOwner = std::make_unique<Engine>();
+    Engine& e = *eOwner;
     e.prepare (rate);
     e.setPatch (Part::Upper, patch);
     e.noteOn (note, 100);
@@ -288,7 +290,8 @@ void engine()
     check (renderNote (p, 48000, 0.2, 60, 1) == renderNote (p, 48000, 0.2, 60, 997), "block-size independent");
     check (renderNote (p, 48000, 0.2) == renderNote (p, 48000, 0.2), "deterministic");
 
-    Engine e;
+    auto eOwner = std::make_unique<Engine>();
+    Engine& e = *eOwner;
     e.prepare (48000);
     float l[480], r[480];
     e.render (l, r, 480);
@@ -425,7 +428,8 @@ void stability()
     Random random (99);
     const auto byte = [&] { return static_cast<int> (random.Next() % 128u); };
     const auto signed7 = [&] { return byte() - 64; };
-    Engine e;
+    auto eOwner = std::make_unique<Engine>();
+    Engine& e = *eOwner;
     e.prepare (48000);
     bool finite = true;
     float l[256], r[256];
@@ -536,7 +540,8 @@ void timing()
     p.mono = p.portamento = true;
     p.portamentoTime = 64;
     p.amp.sustain = 127;
-    Engine e;
+    auto eOwner = std::make_unique<Engine>();
+    Engine& e = *eOwner;
     e.prepare (fs);
     e.setPatch (Part::Upper, p);
     std::vector<float> l (static_cast<std::size_t> (fs)), r (l.size());
@@ -1026,7 +1031,8 @@ void controlAccuracy()
         p.mono = p.portamento = true;
         p.portamentoTime = 64;
         p.amp.sustain = 127;
-        Engine e;
+        auto eOwner = std::make_unique<Engine>();
+        Engine& e = *eOwner;
         e.prepare (fs);
         e.setPatch (Part::Upper, p);
         std::vector<float> l (static_cast<std::size_t> (0.6 * fs)), r (l.size());
@@ -1062,7 +1068,8 @@ void controlAccuracy()
         p.lfo1.fade = 0;
         p.pitchLfo = 32;
         p.amp.sustain = 127;
-        Engine e;
+        auto eOwner = std::make_unique<Engine>();
+        Engine& e = *eOwner;
         e.prepare (fs);
         e.setPatch (Part::Upper, p);
         std::vector<float> l (static_cast<std::size_t> (fs)), r (l.size());
@@ -1093,7 +1100,8 @@ void controlAccuracy()
         p.lfo1.rate = 48;
         p.lfo1.fade = 0;
         p.amp.sustain = 127;
-        Engine e;
+        auto eOwner = std::make_unique<Engine>();
+        Engine& e = *eOwner;
         e.prepare (fs);
         e.setPatch (Part::Upper, p);
         std::vector<float> l (static_cast<std::size_t> (fs)), r (l.size());
@@ -1122,7 +1130,8 @@ void controlAccuracy()
             p.filter.envDepth = 40;
             p.lfo2.filter = lfo2FilterDepth;
             p.amp = { 0, 64, 127, 10 };
-            Engine e;
+            auto eOwner = std::make_unique<Engine>();
+            Engine& e = *eOwner;
             e.prepare (fs);
             e.setPatch (Part::Upper, p);
             std::vector<float> l (static_cast<std::size_t> (0.06 * fs)), r (l.size());
@@ -1145,7 +1154,8 @@ void controlAccuracy()
         Patch p;
         p.osc1 = { Wave1::Saw, 32, 0 };
         p.balance = -64;
-        Engine e;
+        auto eOwner = std::make_unique<Engine>();
+        Engine& e = *eOwner;
         e.prepare (fs);
         e.setMode (KeyMode::Dual);
         e.setPatch (Part::Upper, p);
@@ -1191,7 +1201,8 @@ void controls()
         Patch p;
         p.osc1.wave = Wave1::Triangle;
         p.balance = -64;
-        Engine e;
+        auto eOwner = std::make_unique<Engine>();
+        Engine& e = *eOwner;
         e.prepare (fs);
         e.setTune (cents);
         e.setPatch (Part::Upper, p);
@@ -1284,7 +1295,8 @@ void analogColor()
     const auto a1 = run (true, OutputNode::Rack, 0.7, 220.0, &r1), a2 = run (true, OutputNode::Rack, 0.7, 220.0, &r2);
     check (a1 == a2 && r1 == r2, "deterministic");
 
-    Engine e;
+    auto eOwner = std::make_unique<Engine>();
+    Engine& e = *eOwner;
     e.prepare (48000.0);
     std::vector<float> l (4096), r (4096);
     e.render (l.data(), r.data(), 4096);
@@ -1475,7 +1487,8 @@ void fixedPointAndMatrix()
         velBass.velocityMatrix.bass = 63;
         const auto renderFundamental = [] (const Patch& pat, int vel)
         {
-            Engine eng;
+            auto engOwner = std::make_unique<Engine>();
+            Engine& eng = *engOwner;
             eng.prepare (48000.0);
             eng.setPatch (Part::Upper, pat);
             eng.noteOn (45, vel);
@@ -1561,7 +1574,10 @@ void fixedPointAndMatrix()
         lfoPat.lfo1 = { LfoWave::Saw, 64, 0 };
         lfoPat.pitchLfo = 32;
         lfoPat.amp.sustain = 127;
-        Engine e1, e2;
+        auto e1Owner = std::make_unique<Engine>();
+        Engine& e1 = *e1Owner;
+        auto e2Owner = std::make_unique<Engine>();
+        Engine& e2 = *e2Owner;
         e1.prepare (48000.0);
         e2.prepare (48000.0);
         e1.setPatch (Part::Upper, lfoPat);
@@ -1804,7 +1820,8 @@ void fixedPointAndMatrix()
         check (maxErr < 1.0e-13, "Double2 AnalogOutput block matches per-sample output");
 
         // Pre-trigger and post-release true-idle silence check.
-        Engine idleEng;
+        auto idleEngOwner = std::make_unique<Engine>();
+        Engine& idleEng = *idleEngOwner;
         idleEng.prepare (48000.0, 555u);
         Patch shortPat;
         shortPat.osc1 = { Wave1::Triangle, 0, 0 };
@@ -1868,7 +1885,10 @@ void automationGlitch()
 
     auto verifyStep = [&] (const std::string& label, Patch startPatch, bool startColor, auto&& evtFn, int revAt = -1, std::function<void (Engine&)> revFn = {})
     {
-        Engine eRef, eEvt;
+        auto eRefOwner = std::make_unique<Engine>();
+        Engine& eRef = *eRefOwner;
+        auto eEvtOwner = std::make_unique<Engine>();
+        Engine& eEvt = *eEvtOwner;
         eRef.prepare (hostFs, 1234u);
         eEvt.prepare (hostFs, 1234u);
         eRef.setAnalogColor (startColor);
@@ -2026,7 +2046,8 @@ void automationGlitch()
     auto renderWithChunk = [&] (int chunkSize)
     {
         constexpr int len = 12000;
-        Engine e;
+        auto eOwner = std::make_unique<Engine>();
+        Engine& e = *eOwner;
         e.prepare (hostFs, 4242u);
         e.setAnalogColor (true);
         Patch p0 = smooth;
@@ -2089,7 +2110,10 @@ void unisonAndArp()
         p.unison = true;
         p.unisonDetune = 0;
 
-        Engine e0, eSpread;
+        auto e0Owner = std::make_unique<Engine>();
+        Engine& e0 = *e0Owner;
+        auto eSpreadOwner = std::make_unique<Engine>();
+        Engine& eSpread = *eSpreadOwner;
         e0.prepare (48000.0, 101u);
         eSpread.prepare (48000.0, 101u);
         e0.setPatch (Part::Upper, p);
@@ -2129,7 +2153,8 @@ void unisonAndArp()
 
         Patch fb = pSpread;
         fb.osc1.wave = Wave1::FeedbackOsc;
-        Engine eFb;
+        auto eFbOwner = std::make_unique<Engine>();
+        Engine& eFb = *eFbOwner;
         eFb.prepare (48000.0);
         eFb.setPatch (Part::Upper, fb);
         eFb.noteOn (60, 100);
@@ -2185,7 +2210,8 @@ void unisonAndArp()
         p.filter = { FilterType::LowPass, true, 127, 0, 0, 0, 0, { 0, 0, 127, 0 } };
         p.arp = { true, ArpMode::Up, 0, 3, 50, true }; // 1/8 note, 50% gate, Hold on
 
-        Engine eng;
+        auto engOwner = std::make_unique<Engine>();
+        Engine& eng = *engOwner;
         eng.prepare (48000.0, 2026u);
         eng.setTempo (120.0); // 1/8 = 0.25 s = 12000 host frames at 48 kHz; gate 50% = 6000 frames
         eng.setPatch (Part::Upper, p);
@@ -2226,7 +2252,8 @@ void unisonAndArp()
         check (eng.activeVoices() == 0, "turning arp Hold off releases latched chord with zero stuck voices");
 
         // Tempo change doubles speed (240 BPM = 0.125 s per 1/8 step = 6000 frames).
-        Engine fast;
+        auto fastOwner = std::make_unique<Engine>();
+        Engine& fast = *fastOwner;
         fast.prepare (48000.0, 2026u);
         fast.setTempo (240.0);
         fast.setPatch (Part::Upper, p);
@@ -2238,7 +2265,8 @@ void unisonAndArp()
         near (peakHz (f1, 150.0, 600.0, 1.0, 48000.0), 440.0, 12.0, "arp follows host tempo 240 BPM");
 
         // Sustain holds arp pool while each step still obeys gate-off.
-        Engine sus;
+        auto susOwner = std::make_unique<Engine>();
+        Engine& sus = *susOwner;
         sus.prepare (48000.0, 2026u);
         sus.setTempo (120.0);
         Patch susPatch = p;
@@ -2265,7 +2293,8 @@ void unisonAndArp()
             uniArp.unison = true;
             uniArp.unisonDetune = 18;
             uniArp.arp = { true, ArpMode::UpDown, 1, 5, 65, true };
-            Engine e;
+            auto eOwner = std::make_unique<Engine>();
+            Engine& e = *eOwner;
             e.prepare (48000.0, 99u);
             e.setTempo (138.0);
             e.setPatch (Part::Upper, uniArp);
@@ -2316,7 +2345,8 @@ void tier1Features()
             p.filter = { FilterType::LowPass, true, 54, 10, 0, 0, 0, { 0, 0, 127, 10 } };
             p.amp = { 0, 0, 127, 10 };
             p.velocityFilter = filterVel;
-            Engine e;
+            auto eOwner = std::make_unique<Engine>();
+            Engine& e = *eOwner;
             e.prepare (hostFs, 11u);
             e.setPatch (Part::Upper, p);
             e.noteOn (48, vel);
@@ -2348,7 +2378,8 @@ void tier1Features()
         p.filter = { FilterType::LowPass, true, 48, 8, 0, 0, 0, { 0, 0, 127, 10 } };
         p.amp = { 0, 0, 127, 10 };
         p.aftertouchCutoff = 50;
-        Engine e;
+        auto eOwner = std::make_unique<Engine>();
+        Engine& e = *eOwner;
         e.prepare (hostFs, 22u);
         e.setPatch (Part::Upper, p);
         e.noteOn (48, 100);
@@ -2380,7 +2411,10 @@ void tier1Features()
         pLfo.amp = { 0, 0, 127, 10 };
         pLfo.lfo2 = { 96, 48, 0, 0 };
         pLfo.aftertouchLfo2 = 127;
-        Engine eDry, eAt;
+        auto eDryOwner = std::make_unique<Engine>();
+        Engine& eDry = *eDryOwner;
+        auto eAtOwner = std::make_unique<Engine>();
+        Engine& eAt = *eAtOwner;
         eDry.prepare (hostFs, 33u);
         eAt.prepare (hostFs, 33u);
         eDry.setPatch (Part::Upper, pLfo);
@@ -2411,7 +2445,8 @@ void tier1Features()
         p.unisonDetune = 15;
         p.unisonSpread = 0;
 
-        Engine e;
+        auto eOwner = std::make_unique<Engine>();
+        Engine& e = *eOwner;
         e.prepare (hostFs, 44u);
         e.setAnalogColor (false);
         e.setPatch (Part::Upper, p);
@@ -2434,7 +2469,8 @@ void tier1Features()
         // Stereo Unison Spread preserves total energy and stays click-free across live sweep.
         Patch pWide = p;
         pWide.unisonSpread = 100;
-        Engine eWide;
+        auto eWideOwner = std::make_unique<Engine>();
+        Engine& eWide = *eWideOwner;
         eWide.prepare (hostFs, 44u);
         eWide.setPatch (Part::Upper, pWide);
         for (int n : { 60, 64, 67 })
@@ -2452,7 +2488,8 @@ void tier1Features()
         const double widthRatio = std::sqrt (sideSq / std::max (midSq, 1e-12));
         check (widthRatio > 0.25, "unisonSpread 100 produces strong stereo L/R difference");
 
-        Engine eCenter;
+        auto eCenterOwner = std::make_unique<Engine>();
+        Engine& eCenter = *eCenterOwner;
         eCenter.prepare (hostFs, 44u);
         eCenter.setPatch (Part::Upper, p);
         for (int n : { 60, 64, 67 })
@@ -2466,7 +2503,8 @@ void tier1Features()
         Patch monoWide = p;
         monoWide.mono = true;
         monoWide.unison = true;
-        Engine eSweep;
+        auto eSweepOwner = std::make_unique<Engine>();
+        Engine& eSweep = *eSweepOwner;
         eSweep.prepare (hostFs, 55u);
         eSweep.setPatch (Part::Upper, monoWide);
         eSweep.noteOn (48, 100);
@@ -2535,7 +2573,8 @@ void tier1Features()
         dp.effects.delay = 127;
         dp.effects.feedback = 0;
 
-        Engine eMono;
+        auto eMonoOwner = std::make_unique<Engine>();
+        Engine& eMono = *eMonoOwner;
         eMono.prepare (hostFs, 66u);
         eMono.setAnalogColor (false);
         eMono.setOutputNode (OutputNode::Digital);
@@ -2566,7 +2605,8 @@ void tier1Features()
         // PanLR 1/8D at 120 BPM: Left first echo at 18000, Right first echo at 36000.
         Patch panP = dp;
         panP.effects.delayType = DelayType::PanLR;
-        Engine ePan;
+        auto ePanOwner = std::make_unique<Engine>();
+        Engine& ePan = *ePanOwner;
         ePan.prepare (hostFs, 66u);
         ePan.setAnalogColor (false);
         ePan.setOutputNode (OutputNode::Digital);
@@ -2588,7 +2628,8 @@ void tier1Features()
         Patch longP = dp;
         longP.effects.delayType = DelayType::PanLR;
         longP.effects.delaySync = 11; // 1/2
-        Engine eLong;
+        auto eLongOwner = std::make_unique<Engine>();
+        Engine& eLong = *eLongOwner;
         eLong.prepare (hostFs, 66u);
         eLong.setAnalogColor (false);
         eLong.setOutputNode (OutputNode::Digital);
@@ -2606,7 +2647,10 @@ void tier1Features()
         // delaySync == 0 behaves identically to Free delay regardless of tempo.
         Patch freeP = dp;
         freeP.effects.delaySync = 0;
-        Engine eA, eB;
+        auto eAOwner = std::make_unique<Engine>();
+        Engine& eA = *eAOwner;
+        auto eBOwner = std::make_unique<Engine>();
+        Engine& eB = *eBOwner;
         eA.prepare (hostFs, 77u);
         eB.prepare (hostFs, 77u);
         eA.setTempo (90.0);
@@ -2655,7 +2699,8 @@ void tier1Features()
         sp.lfo1.sync = true;
         sp.lfo1.retrig = true;
 
-        Engine eSync;
+        auto eSyncOwner = std::make_unique<Engine>();
+        Engine& eSync = *eSyncOwner;
         eSync.prepare (hostFs, 81u);
         eSync.setAnalogColor (false);
         eSync.setOutputNode (OutputNode::Digital);
@@ -2685,7 +2730,10 @@ void tier1Features()
         Patch fp = sp;
         fp.lfo1.sync = false;
         fp.lfo1.rate = 64;
-        Engine eFreeA, eFreeB;
+        auto eFreeAOwner = std::make_unique<Engine>();
+        Engine& eFreeA = *eFreeAOwner;
+        auto eFreeBOwner = std::make_unique<Engine>();
+        Engine& eFreeB = *eFreeBOwner;
         eFreeA.prepare (hostFs, 82u);
         eFreeB.prepare (hostFs, 82u);
         eFreeA.setTempo (80.0);
@@ -2706,7 +2754,10 @@ void tier1Features()
         rp.lfo1.sync = true;
         rp.lfo1.rate = rateForDiv (7); // 1/4 @ 120 BPM = 500 ms
         rp.lfo1.retrig = true;
-        Engine eRetrig, eFreeRun;
+        auto eRetrigOwner = std::make_unique<Engine>();
+        Engine& eRetrig = *eRetrigOwner;
+        auto eFreeRunOwner = std::make_unique<Engine>();
+        Engine& eFreeRun = *eFreeRunOwner;
         eRetrig.prepare (hostFs, 83u);
         eFreeRun.prepare (hostFs, 83u);
         eRetrig.setAnalogColor (false);
@@ -2758,7 +2809,10 @@ void tier1Features()
         legP.legato = true;
         legP.lfo1.sync = false;
         legP.lfo1.rate = 95; // ~10 Hz -> in -1 half-cycle by sample 3000
-        Engine eLegA, eLegB;
+        auto eLegAOwner = std::make_unique<Engine>();
+        Engine& eLegA = *eLegAOwner;
+        auto eLegBOwner = std::make_unique<Engine>();
+        Engine& eLegB = *eLegBOwner;
         eLegA.prepare (hostFs, 84u);
         eLegB.prepare (hostFs, 84u);
         eLegA.setAnalogColor (false);
@@ -2802,7 +2856,8 @@ void tier1Features()
             p.effects.delay = 60;
             p.effects.feedback = 35;
 
-            Engine e;
+            auto eOwner = std::make_unique<Engine>();
+            Engine& e = *eOwner;
             e.prepare (hostFs, 88u);
             e.setTempo (138.0);
             e.setPatch (Part::Upper, p);
@@ -2937,7 +2992,8 @@ void dacBypass()
 
     // 4. Engine true-idle silence with DAC Off.
     {
-        Engine idleEng;
+        auto idleEngOwner = std::make_unique<Engine>();
+        Engine& idleEng = *idleEngOwner;
         idleEng.prepare (48000.0, 991u);
         idleEng.setDacEnabled (false);
         Patch shortPat;
@@ -2981,7 +3037,8 @@ void dacBypass()
             p.level = 110;
             p.effects.bass = 20;
 
-            Engine e;
+            auto eOwner = std::make_unique<Engine>();
+            Engine& e = *eOwner;
             e.prepare (48000.0, 2026u);
             e.setDacEnabled (false);
             e.setPatch (Part::Upper, p);
@@ -3325,7 +3382,8 @@ void sysexCodec()
 
 void modulationOutputs()
 {
-    Engine e;
+    auto eOwner = std::make_unique<Engine>();
+    Engine& e = *eOwner;
     e.prepare (48000.0, 2026u);
     Patch p;
     p.lfo1 = { LfoWave::Triangle, 95, 0, false, false };
@@ -3467,7 +3525,8 @@ void commercialQuality()
 
     // Engine fast release, smooth mode switch, smooth volume, transport Arp Hold release, ContinuousMod, and LFO CV smoothness.
     {
-        Engine e;
+        auto eOwner = std::make_unique<Engine>();
+        Engine& e = *eOwner;
         e.prepare (48000.0, 99u, true);
         e.setDacEnabled (false);
         e.setOutputNode (OutputNode::Digital);
@@ -3545,7 +3604,8 @@ void commercialQuality()
 
     // Ring Modulator octave phase alignment stays locked across notes and repeats deterministically across reset().
     {
-        Engine e;
+        auto eOwner = std::make_unique<Engine>();
+        Engine& e = *eOwner;
         e.prepare (88200.0, 99u, false);
         e.setDacEnabled (false);
         e.setOutputNode (OutputNode::Digital);
@@ -3612,7 +3672,10 @@ void commercialQuality()
 
         for (double sr : { 88200.0, 48000.0 })
         {
-            Engine mainOnly, withDirect;
+            auto mainOnlyOwner = std::make_unique<Engine>();
+            Engine& mainOnly = *mainOnlyOwner;
+            auto withDirectOwner = std::make_unique<Engine>();
+            Engine& withDirect = *withDirectOwner;
             mainOnly.prepare (sr, 77u, true);
             withDirect.prepare (sr, 77u, true);
             for (Engine* eng : { &mainOnly, &withDirect })

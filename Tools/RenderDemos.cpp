@@ -8,6 +8,7 @@
 // RMS by turning the louder file down; nothing else is trimmed.
 #include "TranceraEngine.h"
 
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <functional>
