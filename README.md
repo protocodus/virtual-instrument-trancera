@@ -59,7 +59,7 @@ The signal path is `OSC 1 + OSC 2 (sync, ring, X-mod) -> filter -> amp -> tone c
 
 | Version | Change |
 | --- | --- |
-| 1.0.0 | First release. Adopts `ProtocodusDSP` v0.32.0 (`4386f27`); every demo renders bit-identical to 0.9.12. Engine tests keep their 1.8 MB engines on the heap, so `Tier1Features` no longer overflows an 8 MB stack. |
+| 1.0.0 | First release. Adopts `ProtocodusDSP` v0.33.0 (`0bc836a`); every demo renders bit-identical to 0.9.12. Engine tests keep their 1.8 MB engines on the heap, so `Tier1Features` no longer overflows an 8 MB stack. |
 | 0.9.12 | Adopted `ProtocodusDSP` v0.26.0 (`2fcb6b8`): replaced the custom xorshift32 `Random` class in `Source/DSP/Core.h` with `protocodus::dsp::math::Random` (SplitMix64 PRNG and `Bipolar()`), updating `SuperSaw`, `NoiseOsc`, `Wave2::Noise`, and `LfoWave::SampleHold`. Migrating to SplitMix64 changes noise, S&H LFO, and supersaw phase sample-by-sample realizations relative to `0.9.11` while keeping statistical distribution, levels, and deterministic reset behavior unchanged (`32/32` unit CTests passing). |
 | 0.9.11 | Adopted `ProtocodusDSP` v0.25.0 (`8fb96c4`): replaced Distortion `logCosh` ADAA1 in `Effects.h` with `AdaaTable<1024>` + `Adaa1Pair`, and `Resampler.h` with fixed-storage `WindowedSincResampler<128, 512>` (preserving 24-bit Q23 JP-8000 paths). |
 | 0.9.10 | Adopted `ProtocodusDSP` v0.24.0 (`de0a955`): replaced local `Oversampling.h`, `Double2`/`Int32x4`/`Float4` SIMD structs, `<complex>`, and all `<cmath>`/`std::` libm/rounding calls in `Source/DSP/` with `LinearPhaseDownsampler8x`, `Simd.h`, `Complex.h`, `Builtins.h`, and `FastMath.h` (null-tested across all 15 demos: 12 bit-identical, 3 within 1 LSB / −198.6 dBFS). |
