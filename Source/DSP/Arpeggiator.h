@@ -2,6 +2,7 @@
 #pragma once
 
 #include "Core.h"
+#include "ProtocodusDSP/Math/RandomBits.h"
 #include "TranceraPatch.h"
 
 #include <algorithm>
@@ -332,7 +333,7 @@ private:
                 return p < n ? p : (spanLen - p);
             }
             case ArpMode::Random:
-                rng_ = rng_ * 1664525u + 1013904223u;
+                rng_ = protocodus::dsp::math::Lcg32 (rng_);
                 return static_cast<int> ((rng_ >> 16) % static_cast<std::uint32_t> (n));
         }
         return pos;

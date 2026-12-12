@@ -31,6 +31,7 @@
 
 #include "Core.h"
 #include "ProtocodusDSP/Math/Complex.h"
+#include "ProtocodusDSP/Math/RandomBits.h"
 #include "ProtocodusDSP/Oversampling/LinearPhaseHalfband.h"
 
 #include <array>
@@ -500,7 +501,7 @@ private:
         std::uint32_t state = seed ? seed : 1u;
         for (std::size_t b = 0; b < 8; ++b)
         {
-            state ^= state << 13; state ^= state >> 17; state ^= state << 5;
+            state = protocodus::dsp::math::XorShift32 (state);
             const double u = static_cast<double> (state & 0xffffu) / 32767.5 - 1.0;
             w[b] = u / protocodus::dsp::math::Sqrt (static_cast<double> (1u << (7u - b)));
         }
