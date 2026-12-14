@@ -2,6 +2,7 @@
 // free of allocation, locks and I/O once Engine::prepare has run.
 #pragma once
 
+#include "ProtocodusDSP/Effects/ModDelay.h"
 #include "ProtocodusDSP/Math/Builtins.h"
 #include "ProtocodusDSP/Math/FastMath.h"
 #include "ProtocodusDSP/Math/Random.h"
@@ -21,11 +22,18 @@ TRANCERA_FORCE_INLINE double fastAbs (double x) noexcept { return protocodus::ds
 TRANCERA_FORCE_INLINE double fastFloor (double x) noexcept { return protocodus::dsp::math::Floor (x); }
 TRANCERA_FORCE_INLINE double fastSqrt (double x) noexcept { return protocodus::dsp::math::Sqrt (x); }
 
-inline constexpr std::int32_t abs32 (std::int32_t x) noexcept { return x < 0 ? -x : x; }
-inline constexpr std::int64_t abs64 (std::int64_t x) noexcept { return x < 0 ? -x : x; }
+inline constexpr std::int32_t abs32 (std::int32_t x) noexcept
+{
+    static_assert (sizeof (int) == sizeof (std::int32_t), "abs32 expects 32-bit int");
+    return static_cast<std::int32_t> (protocodus::dsp::math::Abs (static_cast<int> (x)));
+}
+inline constexpr std::int64_t abs64 (std::int64_t x) noexcept
+{
+    return x < 0 ? static_cast<std::int64_t> (0ull - static_cast<std::uint64_t> (x)) : x;
+}
 
-inline constexpr double kPi = 3.14159265358979323846;
-inline constexpr double kTwoPi = 2.0 * kPi;
+inline constexpr double kPi = protocodus::dsp::math::kPi;
+inline constexpr double kTwoPi = protocodus::dsp::math::kTwoPi;
 
 // Direct internal sample-rate math constants and envelope control rate.
 inline constexpr double kEngineRate = 67737600.0 / 768.0;
@@ -233,23 +241,12 @@ inline constexpr Q23 mulImmediate15 (Q23 a, std::int32_t hi8, std::int32_t lo7, 
 // Compands a signed 24-bit sample into a 14-bit mantissa + 2-bit exponent word.
 inline constexpr std::uint16_t packDelay16 (Q23 v) noexcept
 {
-    v = sat24 (v);
-    if (static_cast<std::uint32_t> (v + 131072) < 262144u)
-        return static_cast<std::uint16_t> (static_cast<std::uint32_t> (v >> 4) & 0x3FFFu);
-    if (static_cast<std::uint32_t> (v + 524288) < 1048576u)
-        return static_cast<std::uint16_t> ((static_cast<std::uint32_t> (v >> 6) & 0x3FFFu) | 0x4000u);
-    if (static_cast<std::uint32_t> (v + 2097152) < 4194304u)
-        return static_cast<std::uint16_t> ((static_cast<std::uint32_t> (v >> 8) & 0x3FFFu) | 0x8000u);
-    const std::int32_t mantissa = std::clamp (v >> 10, -8192, 8191);
-    return static_cast<std::uint16_t> ((static_cast<std::uint32_t> (mantissa) & 0x3FFFu) | 0xC000u);
+    return protocodus::dsp::effects::PackDelay16 (v);
 }
 
 inline constexpr Q23 unpackDelay16 (std::uint16_t code) noexcept
 {
-    const std::int32_t raw = static_cast<std::int32_t> (code & 0x3FFFu);
-    const std::int32_t mantissa = (raw ^ 0x2000) - 0x2000;
-    const int shift = 4 + 2 * static_cast<int> (code >> 14);
-    return static_cast<Q23> (static_cast<std::uint32_t> (mantissa) << shift);
+    return protocodus::dsp::effects::UnpackDelay16 (code);
 }
 
 inline Int32x4 wrap24x4 (Int32x4 x) noexcept

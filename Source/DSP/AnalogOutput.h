@@ -30,6 +30,10 @@
 #pragma once
 
 #include "Core.h"
+#include "ProtocodusDSP/Circuits/DacQuantizer.h"
+#include "ProtocodusDSP/Filters/AnalogFilter.h"
+#include "ProtocodusDSP/Filters/DelayLine.h"
+#include "ProtocodusDSP/Filters/OnePole.h"
 #include "ProtocodusDSP/Math/Complex.h"
 #include "ProtocodusDSP/Oversampling/LinearPhaseHalfband.h"
 
@@ -67,8 +71,8 @@ public:
         knee_ = 0.75 * rail_;
         if (color.dacDnlLsb != builtDnlLsb_)
         {
-            buildLadder (ladderL_, 0x54524E43u, color.dacDnlLsb);
-            buildLadder (ladderR_, 0x54524E44u, color.dacDnlLsb);
+            ladderL_.Build (0x54524E43u, color.dacDnlLsb);
+            ladderR_.Build (0x54524E44u, color.dacDnlLsb);
             builtDnlLsb_ = color.dacDnlLsb;
         }
         colorTarget_ = color_.on ? 256 : 0;
@@ -108,32 +112,36 @@ public:
     void prepare (OutputNode node) noexcept
     {
         node_ = node;
-        const double c = 2.0 * 8.0 * kEngineRate;
-        buffer_.configure (bufferZero, bufferTau, c);
-        jack_.configure (0.0, jackTau, c);
-        panel_.configure (0.0, panelTau, c);
+        auto designFirstOrder = [] (protocodus::dsp::filters::OnePoleSectionPair& dst,
+                                    double b0s, double b1s, double a1s, double rate) noexcept
+        {
+            protocodus::dsp::filters::AnalogFilter<1> f;
+            f.Design ({ b0s, b1s }, { 1.0, a1s }, rate, 0.0);
+            protocodus::dsp::filters::OnePoleSection sec;
+            sec.SetCoefficients (f.Numerator()[0], f.Numerator()[1], f.Denominator()[0]);
+            dst.SetCoefficients (sec);
+        };
+        designFirstOrder (buffer_, 1.0, bufferZero, bufferTau, 8.0 * kEngineRate);
+        designFirstOrder (jack_, 1.0, 0.0, jackTau, 8.0 * kEngineRate);
+        designFirstOrder (panel_, 1.0, 0.0, panelTau, 8.0 * kEngineRate);
 
-        const double t1 = d1 * c, t2 = d2 * c * c, t3 = d3 * c * c * c, u = n1 * c;
-        const double a0 = 1.0 + t1 + t2 + t3;
-        a_ = { (3.0 + t1 - t2 - 3.0 * t3) / a0,
-               (3.0 - t1 - t2 + 3.0 * t3) / a0,
-               (1.0 - t1 + t2 - t3) / a0 };
-        b_ = { (n0 + u) / a0, (3.0 * n0 + u) / a0, (3.0 * n0 - u) / a0, (n0 - u) / a0 };
+        protocodus::dsp::filters::AnalogFilter<3> skDesign;
+        skDesign.Design ({ n0, n1, 0.0, 0.0 }, { 1.0, d1, d2, d3 }, 8.0 * kEngineRate, 0.0);
+        a_ = skDesign.Denominator();
+        b_ = skDesign.Numerator();
         normalise_ = 1.0 / protocodus::dsp::math::Abs (filters (OutputNode::Rack, 1000.0));
         for (std::size_t i = 0; i < b_.size(); ++i)
             bNorm_[i] = b_[i] * normalise_;
 
-        const double h = 2.0 * kEngineRate * couplingTau;
-        couplingPole_ = (h - 1.0) / (h + 1.0);
-        couplingGain_ = h / (h + 1.0);
+        for (auto& stage : coupling_)
+            designFirstOrder (stage, 0.0, couplingTau, couplingTau, kEngineRate);
         reset();
     }
 
     void reset() noexcept
     {
         resetAnalogState();
-        digitalDelay_.fill (Double2::Splat (0.0));
-        digitalDelayWrite_ = 0;
+        digitalDelay_.Clear();
         colorMix_ = colorTarget_;
         dacMix_ = dacTarget_;
         dacWarmup_ = 0;
@@ -281,20 +289,6 @@ private:
         return h;
     }
 
-    struct FirstOrder
-    {
-        void configure (double zero, double pole, double c) noexcept
-        {
-            const double a0 = 1.0 + pole * c;
-            a1 = (1.0 - pole * c) / a0;
-            b0 = (1.0 + zero * c) / a0;
-            b1 = (1.0 - zero * c) / a0;
-        }
-        void reset() noexcept { z = Double2::Splat (0.0); }
-        double a1 { 0.0 }, b0 { 1.0 }, b1 { 0.0 };
-        Double2 z {};
-    };
-
     struct StageCoeffs
     {
         double bB0, bB1, bA1;
@@ -308,9 +302,9 @@ private:
     StageCoeffs loadStageCoeffs() const noexcept
     {
         return {
-            buffer_.b0, buffer_.b1, buffer_.a1,
-            jack_.b0, jack_.b1, jack_.a1,
-            panel_.b0, panel_.b1, panel_.a1,
+            buffer_.b0[0], buffer_.b1[0], buffer_.a1[0],
+            jack_.b0[0], jack_.b1[0], jack_.a1[0],
+            panel_.b0[0], panel_.b1[0], panel_.a1[0],
             bNorm_[0], bNorm_[1], bNorm_[2], bNorm_[3],
             a_[0], a_[1], a_[2],
             rail_, knee_
@@ -401,23 +395,17 @@ private:
     template <bool HasPanel, bool HasRail, bool HasFade = false>
     Stereo runAnalogSample (Double2 v, double colorAlpha = 1.0) noexcept
     {
-        const double cGain = couplingGain_, cPole = couplingPole_;
         Double2 x = v;
-        for (std::size_t i = 0; i < 4; ++i)
-        {
-            const Double2 y = cGain * (x - couplingX_[i]) + cPole * couplingY_[i];
-            couplingX_[i] = x;
-            couplingY_[i] = y;
-            x = y;
-        }
+        for (auto& stage : coupling_)
+            x = stage.ProcessNoFlush (x);
         const StageCoeffs c = loadStageCoeffs();
-        Double2 bz = buffer_.z, jz = jack_.z, pz = panel_.z;
+        Double2 bz = buffer_.z1, jz = jack_.z1, pz = panel_.z1;
         Double2 z0 = z_[0], z1 = z_[1], z2 = z_[2];
         const Double2 out = stepAnalog8x<HasPanel, HasRail, HasFade> (x, c, bz, jz, pz, z0, z1, z2, colorAlpha);
-        buffer_.z = bz;
-        jack_.z = jz;
+        buffer_.z1 = bz;
+        jack_.z1 = jz;
         if constexpr (HasPanel)
-            panel_.z = pz;
+            panel_.z1 = pz;
         else
             (void) pz;
         z_[0] = z0; z_[1] = z1; z_[2] = z2;
@@ -435,39 +423,36 @@ private:
     template <bool HasPanel, bool HasRail>
     void processAnalogBlock (const StereoQ23* in, Stereo* out, int n) noexcept
     {
-        const double cGain = couplingGain_, cPole = couplingPole_;
-        Double2 cx0 = couplingX_[0], cx1 = couplingX_[1], cx2 = couplingX_[2], cx3 = couplingX_[3];
-        Double2 cy0 = couplingY_[0], cy1 = couplingY_[1], cy2 = couplingY_[2], cy3 = couplingY_[3];
+        const Double2 cB0 = coupling_[0].b0, cB1 = coupling_[0].b1, cA1 = coupling_[0].a1;
+        Double2 cz0 = coupling_[0].z1, cz1 = coupling_[1].z1, cz2 = coupling_[2].z1, cz3 = coupling_[3].z1;
 
         const StageCoeffs c = loadStageCoeffs();
-        Double2 bz = buffer_.z, jz = jack_.z, pz = panel_.z;
+        Double2 bz = buffer_.z1, jz = jack_.z1, pz = panel_.z1;
         Double2 z0 = z_[0], z1 = z_[1], z2 = z_[2];
 
-        auto stepCoupling = [cGain, cPole] (Double2 inVal, Double2& cx, Double2& cy) noexcept -> Double2
+        auto stepCoupling = [cB0, cB1, cA1] (Double2 inVal, Double2& cz) noexcept -> Double2
         {
-            const Double2 outVal = cGain * (inVal - cx) + cPole * cy;
-            cx = inVal;
-            cy = outVal;
+            const Double2 outVal = protocodus::dsp::math::MulAdd (cz, cB0, inVal);
+            cz = protocodus::dsp::math::MulSub (cB1 * inVal, cA1, outVal);
             return outVal;
         };
 
         for (int idx = 0; idx < n; ++idx)
         {
             const Double2 word = Double2::Of (convertQ23 (in[idx].l, ladderL_), convertQ23 (in[idx].r, ladderR_));
-            Double2 x = stepCoupling (word, cx0, cy0);
-            x = stepCoupling (x, cx1, cy1);
-            x = stepCoupling (x, cx2, cy2);
-            x = stepCoupling (x, cx3, cy3);
+            Double2 x = stepCoupling (word, cz0);
+            x = stepCoupling (x, cz1);
+            x = stepCoupling (x, cz2);
+            x = stepCoupling (x, cz3);
             const Double2 yOut = stepAnalog8x<HasPanel, HasRail> (x, c, bz, jz, pz, z0, z1, z2);
             out[idx] = { yOut[0], yOut[1] };
         }
 
-        couplingX_[0] = cx0; couplingX_[1] = cx1; couplingX_[2] = cx2; couplingX_[3] = cx3;
-        couplingY_[0] = cy0; couplingY_[1] = cy1; couplingY_[2] = cy2; couplingY_[3] = cy3;
-        buffer_.z = bz;
-        jack_.z = jz;
+        coupling_[0].z1 = cz0; coupling_[1].z1 = cz1; coupling_[2].z1 = cz2; coupling_[3].z1 = cz3;
+        buffer_.z1 = bz;
+        jack_.z1 = jz;
         if constexpr (HasPanel)
-            panel_.z = pz;
+            panel_.z1 = pz;
         else
             (void) pz;
         z_[0] = z0; z_[1] = z1; z_[2] = z2;
@@ -488,73 +473,19 @@ private:
         return runAnalogSample<true, false> (x);
     }
 
-    static void buildLadder (std::array<double, 256>& table, std::uint32_t seed, double dnlLsb) noexcept
-    {
-        if (dnlLsb <= 0.0)
-        {
-            table.fill (0.0);
-            return;
-        }
-        // Binary-weighted upper-8-bit R-2R mismatch profile with zero mean and exact code zero.
-        std::array<double, 8> w {};
-        std::uint32_t state = seed ? seed : 1u;
-        for (std::size_t b = 0; b < 8; ++b)
-        {
-            state ^= state << 13; state ^= state >> 17; state ^= state << 5;
-            const double u = static_cast<double> (state & 0xffffu) / 32767.5 - 1.0;
-            w[b] = u / protocodus::dsp::math::Sqrt (static_cast<double> (1u << (7u - b)));
-        }
-        for (std::size_t s = 0; s < table.size(); ++s)
-        {
-            double sum = 0.0;
-            for (std::size_t b = 0; b < 8; ++b)
-                sum += ((s >> b) & 1u) != 0u ? w[b] : -w[b];
-            table[s] = sum;
-        }
-        const double zeroShift = table[128] / 255.0;
-        double peak = 0.0;
-        for (std::size_t s = 0; s < table.size(); ++s)
-        {
-            table[s] = (s == 128) ? 0.0 : (table[s] + zeroShift);
-            peak = std::max (peak, protocodus::dsp::math::Abs (table[s]));
-        }
-        if (peak <= 0.0)
-        {
-            table.fill (0.0);
-            return;
-        }
-        const double scale = (dnlLsb / 131072.0) / peak;
-        for (double& e : table)
-            e *= scale;
-    }
+    using R2rLadder = protocodus::dsp::circuits::R2rLadderTable;
 
     static double convertClean (double x) noexcept
     {
-        const double y = x * 131072.0;
-        if (! (fastAbs (y) < 131073.0))
-            return y > 0.0 ? 131071.0 / 131072.0 : (y < 0.0 ? -1.0 : y);
-        constexpr double kShifter = 6755399441055744.0; // 1.5 * 2^52: rounds halves to even
-        const double r = protocodus::dsp::math::Copysign ((y + kShifter) - kShifter, y);
-        return std::clamp (r, -131072.0, 131071.0) / 131072.0;
+        return protocodus::dsp::circuits::ConvertDacClean18 (x);
     }
 
-    static double convertColored (double x, const std::array<double, 256>& ladder) noexcept
+    static double convertColored (double x, const R2rLadder& ladder) noexcept
     {
-        // The DSP's 24-bit word framed to 18 bits by dropping its low bits (a
-        // floor), and the ladder's error for the code's upper eight bits.
-        // [inferred] A word under one DAC step either side is the DSP's settled
-        // zero: the fixed-point DSP's own tails end at zero, while this double
-        // engine's only approach it, and a floor would hold them at -1 step
-        // (about -108 dBFS, through the coupling caps for some 20 s).
-        const double scaled = x * 131072.0;
-        if (fastAbs (scaled) < 1.0)
-            return 0.0;
-        const double code = std::clamp (fastFloor (scaled), -131072.0, 131071.0);
-        const auto segment = static_cast<std::size_t> ((static_cast<std::int32_t> (code) + 131072) >> 10);
-        return code / 131072.0 + ladder[segment];
+        return protocodus::dsp::circuits::ConvertDacColored18 (x, ladder);
     }
 
-    double convert (double x, const std::array<double, 256>& ladder) const noexcept
+    double convert (double x, const R2rLadder& ladder) const noexcept
     {
         if (! color_.on || node_ == OutputNode::Digital)
             return convertClean (x);
@@ -563,22 +494,15 @@ private:
 
     static double convertCleanQ23 (Q23 w) noexcept
     {
-        const std::int32_t rounded = w >= 0 ? (w + 32) / 64 : -((-w + 32) / 64);
-        return static_cast<double> (std::clamp (rounded, -131072, 131071)) * (1.0 / 131072.0);
+        return protocodus::dsp::circuits::ConvertDacCleanQ23To18 (w);
     }
 
-    static double convertColoredQ23 (Q23 w, const std::array<double, 256>& ladder) noexcept
+    static double convertColoredQ23 (Q23 w, const R2rLadder& ladder) noexcept
     {
-        // Frame the 24-bit signed word to 18 bits with symmetric truncation around zero.
-        if (w > -64 && w < 64)
-            return 0.0;
-        const std::int32_t trunc = w >= 0 ? (w >> 6) : -((-w) >> 6);
-        const std::int32_t code = std::clamp (trunc, -131072, 131071);
-        const auto segment = static_cast<std::size_t> ((code + 131072) >> 10);
-        return static_cast<double> (code) * (1.0 / 131072.0) + ladder[segment];
+        return protocodus::dsp::circuits::ConvertDacColoredQ23To18 (w, ladder);
     }
 
-    double convertQ23 (Q23 w, const std::array<double, 256>& ladder) const noexcept
+    double convertQ23 (Q23 w, const R2rLadder& ladder) const noexcept
     {
         if (! color_.on || node_ == OutputNode::Digital)
             return convertCleanQ23 (w);
@@ -597,20 +521,18 @@ private:
     void resetAnalogState() noexcept
     {
         down_.Reset();
-        buffer_.reset();
-        jack_.reset();
-        panel_.reset();
+        buffer_.Reset();
+        jack_.Reset();
+        panel_.Reset();
         z_.fill (Double2::Splat (0.0));
-        couplingX_.fill (Double2::Splat (0.0));
-        couplingY_.fill (Double2::Splat (0.0));
+        for (auto& stage : coupling_)
+            stage.Reset();
     }
 
     TRANCERA_FORCE_INLINE Double2 pushDigitalDelay (Double2 raw) noexcept
     {
-        digitalDelay_[digitalDelayWrite_] = raw;
-        const std::size_t readIdx = (digitalDelayWrite_ - kDigitalDelaySamples) & kDigitalDelayMask;
-        digitalDelayWrite_ = (digitalDelayWrite_ + 1) & kDigitalDelayMask;
-        return digitalDelay_[readIdx];
+        digitalDelay_.Write (raw);
+        return digitalDelay_.ReadTap (kDigitalDelaySamples);
     }
 
     template <class StepAnalog>
@@ -647,20 +569,18 @@ private:
     }
 
     static constexpr std::size_t kDigitalDelaySize = 64;
-    static constexpr std::size_t kDigitalDelayMask = kDigitalDelaySize - 1;
     static constexpr std::size_t kDigitalDelaySamples = protocodus::dsp::oversampling::LinearPhaseDownsampler8x<Double2>::kLatencySamples;
     static constexpr int kAnalogWarmupSamples = 68;
 
     protocodus::dsp::oversampling::LinearPhaseDownsampler8x<Double2> down_;
-    FirstOrder buffer_, jack_, panel_;
+    protocodus::dsp::filters::OnePoleSectionPair buffer_ {}, jack_ {}, panel_ {};
     OutputNode node_ { OutputNode::Rack };
     std::array<double, 3> a_ {};
     std::array<double, 4> b_ { 1.0, 0.0, 0.0, 0.0 }, bNorm_ { 1.0, 0.0, 0.0, 0.0 };
     std::array<Double2, 3> z_ {};
-    std::array<Double2, 4> couplingX_ {}, couplingY_ {};
-    std::array<Double2, kDigitalDelaySize> digitalDelay_ {};
-    std::size_t digitalDelayWrite_ { 0 };
-    double normalise_ { 1.0 }, couplingPole_ { 1.0 }, couplingGain_ { 1.0 };
+    std::array<protocodus::dsp::filters::OnePoleSectionPair, 4> coupling_ {};
+    protocodus::dsp::filters::DelayLine<Double2, kDigitalDelaySize> digitalDelay_ {};
+    double normalise_ { 1.0 };
     AnalogColor color_;
     double builtDnlLsb_ { -1.0 };
     int colorMix_ { 256 }, colorTarget_ { 256 };
@@ -668,6 +588,6 @@ private:
     int dacMix_ { 256 }, dacTarget_ { 256 }, dacWarmup_ { 0 };
     bool hasRendered_ { false };
     double rail_ { 1.35 }, knee_ { 0.75 * 1.35 };
-    std::array<double, 256> ladderL_ {}, ladderR_ {};
+    R2rLadder ladderL_ {}, ladderR_ {};
 };
 } // namespace trancera
