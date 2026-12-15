@@ -421,6 +421,278 @@ void effects()
     near (mapping::delaySeconds (DelayType::MonoLong, 64), 0.2, 1e-9, "delay time 64");
     near (mapping::delayFeedback (127), 1.0, 1e-9, "feedback 127");
     near (mapping::delayFeedback (64), (64.0 / 127.0) * (64.0 / 127.0), 1e-9, "feedback 64 square-law");
+
+    // O(1) horizon reset: Delay and Chorus filled across ring wraparound and mode switches
+    // must produce bit-identical Q23 output after reset() vs a freshly prepared instance.
+    auto acSampleL = [] (int i) noexcept -> Q23
+    {
+        return toQ23 (0.35 * std::sin (kTwoPi * 317.0 * i / fs)
+                      + 0.15 * std::cos (kTwoPi * 733.0 * i / fs));
+    };
+    auto acSampleR = [] (int i) noexcept -> Q23
+    {
+        return toQ23 (0.30 * std::cos (kTwoPi * 419.0 * i / fs)
+                      - 0.18 * std::sin (kTwoPi * 613.0 * i / fs));
+    };
+
+    {
+        Delay dirty;
+        dirty.prepare();
+        auto fillDelay = [&] (DelayType type, int time, int fb, int lvl, int samples, bool doSnap, int& idx)
+        {
+            dirty.configure (type, time, fb, lvl);
+            if (doSnap)
+                dirty.snap();
+            constexpr int kBlk = 512;
+            std::array<Q23, kBlk> in {}, outL {}, outR {};
+            int rem = samples;
+            while (rem > 0)
+            {
+                const int n = std::min (rem, kBlk);
+                for (int k = 0; k < n; ++k, ++idx)
+                    in[static_cast<std::size_t> (k)] = acSampleL (idx);
+                dirty.processBlockMixQ23 (in.data(), outL.data(), outR.data(), n);
+                rem -= n;
+            }
+        };
+
+        int fillIdx = 0;
+        // > 524,288 samples total so the 1<<19 Delay ring wraps completely across mode switches.
+        fillDelay (DelayType::MonoLong, 72, 108, 127, 180000, true, fillIdx);
+        fillDelay (DelayType::PanShort, 55, 96, 120, 180000, false, fillIdx);
+        fillDelay (DelayType::PanLR, 48, 112, 127, 180037, false, fillIdx);
+
+        // 1) Block path after reset() (including post-reset mode switch without snap).
+        dirty.reset();
+        Delay freshBlock;
+        freshBlock.prepare();
+        dirty.configure (DelayType::PanRL, 40, 100, 127);
+        dirty.snap();
+        freshBlock.configure (DelayType::PanRL, 40, 100, 127);
+        freshBlock.snap();
+
+        bool delayBlockExact = true;
+        int idx = 0;
+        for (int phase = 0; phase < 2; ++phase)
+        {
+            if (phase == 1)
+            {
+                dirty.configure (DelayType::MonoShort, 85, 110, 96);
+                freshBlock.configure (DelayType::MonoShort, 85, 110, 96);
+            }
+            const int total = phase == 0 ? 16384 : 4096;
+            constexpr int kBlk = 512;
+            std::array<Q23, kBlk> inL {}, inR {}, dL {}, dR {}, fL {}, fR {};
+            for (int done = 0; done < total; done += kBlk)
+            {
+                const int n = std::min (kBlk, total - done);
+                for (int k = 0; k < n; ++k, ++idx)
+                {
+                    inL[static_cast<std::size_t> (k)] = acSampleL (idx);
+                    inR[static_cast<std::size_t> (k)] = acSampleR (idx);
+                }
+                dirty.processBlockMixStereoQ23 (inL.data(), inR.data(), dL.data(), dR.data(), n);
+                freshBlock.processBlockMixStereoQ23 (inL.data(), inR.data(), fL.data(), fR.data(), n);
+                for (int k = 0; k < n; ++k)
+                    delayBlockExact = delayBlockExact
+                                      && dL[static_cast<std::size_t> (k)] == fL[static_cast<std::size_t> (k)]
+                                      && dR[static_cast<std::size_t> (k)] == fR[static_cast<std::size_t> (k)];
+            }
+        }
+        check (delayBlockExact, "Delay reset() is bit-identical to fresh instance on block path across horizon and mode switch");
+
+        // 2) Scalar path after reset() (including post-reset mode switch without snap).
+        fillDelay (DelayType::PanLR, 64, 100, 127, 2048, false, fillIdx);
+        dirty.reset();
+        Delay freshScalar;
+        freshScalar.prepare();
+        dirty.configure (DelayType::MonoShort, 80, 95, 127);
+        dirty.snap();
+        freshScalar.configure (DelayType::MonoShort, 80, 95, 127);
+        freshScalar.snap();
+
+        bool delayScalarExact = true;
+        for (int i = 0; i < 16000; ++i)
+        {
+            if (i == 12000)
+            {
+                dirty.configure (DelayType::PanLR, 32, 85, 100);
+                freshScalar.configure (DelayType::PanLR, 32, 85, 100);
+            }
+            const Q23 x = acSampleL (i);
+            const StereoQ23 dy = dirty.processMixQ23 (x);
+            const StereoQ23 fy = freshScalar.processMixQ23 (x);
+            delayScalarExact = delayScalarExact && dy.l == fy.l && dy.r == fy.r;
+        }
+        check (delayScalarExact, "Delay reset() is bit-identical to fresh instance on scalar path across horizon and mode switch");
+    }
+
+    {
+        auto dirtyFillChorus = [&] (Chorus& c, int& idx)
+        {
+            auto runBlk = [&] (ChorusType type, int lvl, int samples, bool doSnap)
+            {
+                c.configure (type, lvl);
+                if (doSnap)
+                    c.snap();
+                constexpr int kBlk = 512;
+                std::array<Q23, kBlk> bufL {}, bufR {};
+                int rem = samples;
+                while (rem > 0)
+                {
+                    const int n = std::min (rem, kBlk);
+                    for (int k = 0; k < n; ++k, ++idx)
+                    {
+                        bufL[static_cast<std::size_t> (k)] = acSampleL (idx);
+                        bufR[static_cast<std::size_t> (k)] = acSampleR (idx);
+                    }
+                    c.processBlockMixQ23 (bufL.data(), bufR.data(), n);
+                    rem -= n;
+                }
+            };
+            // > 8,192 samples per modulated phase so the Chorus ring wraps completely across mode switches.
+            runBlk (ChorusType::SuperSlow, 127, 9500, true);
+            runBlk (ChorusType::Distortion, 110, 1500, false);
+            runBlk (ChorusType::FlangerFast, 127, 9500, false);
+            for (int k = 0; k < 512; ++k, ++idx)
+            {
+                if (k == 0)
+                    c.configure (ChorusType::Freeze2, 127);
+                (void) c.processMixQ23 ({ acSampleL (idx), acSampleR (idx) });
+            }
+        };
+
+        auto dirty = std::make_unique<Chorus>();
+        int fillIdx = 0;
+        dirtyFillChorus (*dirty, fillIdx);
+
+        // 1) Block path after reset(), wrapping 8192 and switching modes (modulated -> modulated -> Distortion).
+        dirty->reset();
+        auto freshBlock = std::make_unique<Chorus>();
+        dirty->configure (ChorusType::Freeze2, 127);
+        dirty->snap();
+        freshBlock->configure (ChorusType::Freeze2, 127);
+        freshBlock->snap();
+
+        bool chorusBlockExact = true;
+        int idx = 0;
+        for (int phase = 0; phase < 3; ++phase)
+        {
+            if (phase == 1)
+            {
+                dirty->configure (ChorusType::JetPhasing, 100);
+                freshBlock->configure (ChorusType::JetPhasing, 100);
+            }
+            else if (phase == 2)
+            {
+                dirty->configure (ChorusType::Distortion, 112);
+                freshBlock->configure (ChorusType::Distortion, 112);
+            }
+            const int total = phase == 0 ? 10000 : (phase == 1 ? 5000 : 1536);
+            constexpr int kBlk = 512;
+            std::array<Q23, kBlk> dL {}, dR {}, fL {}, fR {};
+            for (int done = 0; done < total; done += kBlk)
+            {
+                const int n = std::min (kBlk, total - done);
+                for (int k = 0; k < n; ++k, ++idx)
+                {
+                    dL[static_cast<std::size_t> (k)] = fL[static_cast<std::size_t> (k)] = acSampleL (idx);
+                    dR[static_cast<std::size_t> (k)] = fR[static_cast<std::size_t> (k)] = acSampleR (idx);
+                }
+                dirty->processBlockMixQ23 (dL.data(), dR.data(), n);
+                freshBlock->processBlockMixQ23 (fL.data(), fR.data(), n);
+                for (int k = 0; k < n; ++k)
+                    chorusBlockExact = chorusBlockExact
+                                       && dL[static_cast<std::size_t> (k)] == fL[static_cast<std::size_t> (k)]
+                                       && dR[static_cast<std::size_t> (k)] == fR[static_cast<std::size_t> (k)];
+            }
+        }
+        check (chorusBlockExact, "Chorus reset() is bit-identical to fresh instance on block path across wraparound and mode switches");
+
+        // 2) Scalar path after reset(), including post-reset mode switch without snap.
+        dirtyFillChorus (*dirty, fillIdx);
+        dirty->reset();
+        auto freshScalar = std::make_unique<Chorus>();
+        dirty->configure (ChorusType::SuperSlow, 127);
+        dirty->snap();
+        freshScalar->configure (ChorusType::SuperSlow, 127);
+        freshScalar->snap();
+
+        bool chorusScalarExact = true;
+        for (int i = 0; i < 10000; ++i)
+        {
+            if (i == 5000)
+            {
+                dirty->configure (ChorusType::FlangerSlow, 96);
+                freshScalar->configure (ChorusType::FlangerSlow, 96);
+            }
+            const StereoQ23 in { acSampleL (i), acSampleR (i) };
+            const StereoQ23 dy = dirty->processMixQ23 (in);
+            const StereoQ23 fy = freshScalar->processMixQ23 (in);
+            chorusScalarExact = chorusScalarExact && dy.l == fy.l && dy.r == fy.r;
+        }
+        check (chorusScalarExact, "Chorus reset() is bit-identical to fresh instance on scalar path across horizon and mode switch");
+
+        // 3) Zero-level configure() and pending-type snap() O(1) horizon resets.
+        dirtyFillChorus (*dirty, fillIdx);
+        dirty->reset();
+        auto freshCfg = std::make_unique<Chorus>();
+        dirty->configure (ChorusType::SuperSlow, 0);
+        dirty->snap();
+        freshCfg->configure (ChorusType::SuperSlow, 0);
+        freshCfg->snap();
+        bool chorusCfgExact = true;
+        for (int i = 0; i < 1024; ++i)
+        {
+            const StereoQ23 in { acSampleL (i), acSampleR (i) };
+            const StereoQ23 dy = dirty->processMixQ23 (in);
+            const StereoQ23 fy = freshCfg->processMixQ23 (in);
+            chorusCfgExact = chorusCfgExact && dy.l == fy.l && dy.r == fy.r;
+        }
+        dirty->configure (ChorusType::FlangerSlow, 0);
+        freshCfg->configure (ChorusType::FlangerSlow, 0);
+        dirty->configure (ChorusType::FlangerSlow, 127);
+        dirty->snap();
+        freshCfg->configure (ChorusType::FlangerSlow, 127);
+        freshCfg->snap();
+
+        for (int i = 1024; i < 5120; ++i)
+        {
+            const StereoQ23 in { acSampleL (i), acSampleR (i) };
+            const StereoQ23 dy = dirty->processMixQ23 (in);
+            const StereoQ23 fy = freshCfg->processMixQ23 (in);
+            chorusCfgExact = chorusCfgExact && dy.l == fy.l && dy.r == fy.r;
+        }
+        check (chorusCfgExact, "Chorus zero-level configure() mode switch resets horizon bit-identically");
+
+        dirtyFillChorus (*dirty, fillIdx);
+        dirty->reset();
+        auto freshSnap = std::make_unique<Chorus>();
+        dirty->configure (ChorusType::SuperSlow, 127);
+        dirty->snap();
+        freshSnap->configure (ChorusType::SuperSlow, 127);
+        freshSnap->snap();
+        bool chorusSnapExact = true;
+        for (int i = 0; i < 1024; ++i)
+        {
+            const StereoQ23 in { acSampleL (i), acSampleR (i) };
+            const StereoQ23 dy = dirty->processMixQ23 (in);
+            const StereoQ23 fy = freshSnap->processMixQ23 (in);
+            chorusSnapExact = chorusSnapExact && dy.l == fy.l && dy.r == fy.r;
+        }
+        dirty->configure (ChorusType::Freeze1, 127);
+        dirty->snap();
+        freshSnap->configure (ChorusType::Freeze1, 127);
+        freshSnap->snap();
+        for (int i = 1024; i < 6000; ++i)
+        {
+            const StereoQ23 in { acSampleL (i), acSampleR (i) };
+            const StereoQ23 dy = dirty->processMixQ23 (in);
+            const StereoQ23 fy = freshSnap->processMixQ23 (in);
+            chorusSnapExact = chorusSnapExact && dy.l == fy.l && dy.r == fy.r;
+        }
+        check (chorusSnapExact, "Chorus snap() pending-type mode switch resets horizon bit-identically");
+    }
 }
 
 void stability()
