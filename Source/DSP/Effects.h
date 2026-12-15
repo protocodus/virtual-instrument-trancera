@@ -223,7 +223,6 @@ public:
     void prepare()
     {
         buf_.assign (size, 0u);
-        write_ = 0;
         reset();
     }
 
@@ -232,8 +231,8 @@ public:
 
     void reset() noexcept
     {
-        std::fill (buf_.begin(), buf_.end(), std::uint16_t { 0 });
         write_ = 0;
+        filled_ = 0;
         lp_ = 0;
         dcAcc_ = 0;
         snap();
@@ -326,6 +325,8 @@ public:
         const Q23 hp = stepDcBlock256 (mulImmediate15 (lp_, 127, 96, 7), dcAcc_);
         buf_[static_cast<std::size_t> (write_)] = packDelay16 (hp);
         write_ = (write_ + 1) & mask;
+        if (filled_ < size)
+            ++filled_;
 
         const Q23 w1 = mulSplit15 (tap1, lvlSplit_.hi, lvlSplit_.lo);
         const Q23 w2 = mulSplit15 (tap2, lvlSplit_.hi, lvlSplit_.lo);
@@ -405,6 +406,7 @@ private:
 
         std::uint16_t* const bufPtr = buf_.data();
         int write = write_;
+        int filled = filled_;
         const std::int64_t d1Q16 = d1Q16_;
         const Coeff15 fbSplit = fbSplit_, lvlSplit = lvlSplit_;
         Q23 lp = lp_;
@@ -423,8 +425,8 @@ private:
             constexpr int r = decltype (routeTag)::value;
             for (; i < n; ++i)
             {
-                const Q23 tap1 = readFixedQ23At (bufPtr, write, whole1, frac1);
-                const Q23 tap2 = readFixedQ23At (bufPtr, write, whole2, frac2);
+                const Q23 tap1 = readFixedQ23At (bufPtr, write, filled, whole1, frac1);
+                const Q23 tap2 = readFixedQ23At (bufPtr, write, filled, whole2, frac2);
                 const Q23 dl = inL[i];
                 const Q23 dr = kStereo ? inR[i] : dl;
                 const Q23 x = kStereo ? static_cast<Q23> ((static_cast<std::int64_t> (dl) + dr) >> 1) : dl;
@@ -433,6 +435,8 @@ private:
                 const Q23 hp = stepDcBlock256 (mulImmediate15 (lp, 127, 96, 7), dcAcc);
                 bufPtr[static_cast<std::size_t> (write)] = packDelay16 (hp);
                 write = (write + 1) & mask;
+                if (filled < size)
+                    ++filled;
 
                 const Q23 w1 = mulSplit15 (tap1, lvlSplit.hi, lvlSplit.lo);
                 const Q23 w2 = mulSplit15 (tap2, lvlSplit.hi, lvlSplit.lo);
@@ -463,21 +467,22 @@ private:
             runSettled (std::integral_constant<int, 2> {});
 
         write_ = write;
+        filled_ = filled;
         lp_ = lp;
         dcAcc_ = dcAcc;
     }
 
-    static TRANCERA_FORCE_INLINE Q23 readFixedQ23At (const std::uint16_t* buf, int write, std::int32_t whole, std::int32_t frac) noexcept
+    static TRANCERA_FORCE_INLINE Q23 readFixedQ23At (const std::uint16_t* buf, int write, int filled, std::int32_t whole, std::int32_t frac) noexcept
     {
         const std::int32_t idx = (write - whole) & mask;
-        const Q23 a = unpackDelay16 (buf[static_cast<std::size_t> (idx)]);
-        const Q23 b = unpackDelay16 (buf[static_cast<std::size_t> ((idx - 1) & mask)]);
+        const Q23 a = (whole >= 1 && whole <= filled) ? unpackDelay16 (buf[static_cast<std::size_t> (idx)]) : 0;
+        const Q23 b = (whole >= 0 && whole < filled) ? unpackDelay16 (buf[static_cast<std::size_t> ((idx - 1) & mask)]) : 0;
         return static_cast<Q23> (a + ((static_cast<std::int64_t> (b - a) * frac) >> 16));
     }
 
-    static TRANCERA_FORCE_INLINE Q23 readQ23At (const std::uint16_t* buf, int write, std::int64_t delayQ16) noexcept
+    static TRANCERA_FORCE_INLINE Q23 readQ23At (const std::uint16_t* buf, int write, int filled, std::int64_t delayQ16) noexcept
     {
-        return readFixedQ23At (buf, write,
+        return readFixedQ23At (buf, write, filled,
                                static_cast<std::int32_t> (delayQ16 >> 16),
                                static_cast<std::int32_t> (delayQ16 & 0xFFFF));
     }
@@ -486,7 +491,7 @@ private:
     {
         if (buf_.empty())
             return 0;
-        return readQ23At (buf_.data(), write_, delayQ16);
+        return readQ23At (buf_.data(), write_, filled_, delayQ16);
     }
 
     static constexpr std::int64_t stepDelayPos (std::int64_t cur, std::int64_t target) noexcept
@@ -526,7 +531,7 @@ private:
 
     static constexpr int size = 1 << 19, mask = size - 1;
     std::vector<std::uint16_t> buf_;
-    int write_ { 0 };
+    int write_ { 0 }, filled_ { 0 };
     DelayType type_ { DelayType::PanLR };
     std::int64_t d1Q16_ { 17640LL << 16 }, d1TargetQ16_ { 17640LL << 16 };
     Q23 fb_ { 0 }, fbTarget_ { 0 };
@@ -565,8 +570,8 @@ public:
 
     void reset() noexcept
     {
-        buf_.fill (0u);
         write_ = 0;
+        filled_ = 0;
         phase_ = 0;
         lpIn_ = fbLp_ = wetL_ = wetR_ = 0;
         dcAcc_ = 0;
@@ -599,7 +604,10 @@ public:
             if (lvl_ == 0 && lvlTarget_ == 0 && distLvl_ == 0 && distLvlTarget_ == 0 && wetL_ == 0 && wetR_ == 0)
             {
                 if (type != type_)
-                    buf_.fill (0u);
+                {
+                    write_ = 0;
+                    filled_ = 0;
+                }
                 type_ = pendingType_ = type;
                 phase_ = 0;
                 lpIn_ = fbLp_ = 0;
@@ -624,7 +632,10 @@ public:
     void snap() noexcept
     {
         if (type_ != pendingType_)
-            buf_.fill (0u);
+        {
+            write_ = 0;
+            filled_ = 0;
+        }
         type_ = pendingType_;
         typeFade_ = 256;
         fadeState_ = FadeState::Idle;
@@ -651,7 +662,10 @@ public:
             if (typeFade_ <= 0)
             {
                 if (type_ != pendingType_)
-                    buf_.fill (0u);
+                {
+                    write_ = 0;
+                    filled_ = 0;
+                }
                 type_ = pendingType_;
                 phase_ = 0;
                 lpIn_ = fbLp_ = wetL_ = wetR_ = 0;
@@ -706,6 +720,8 @@ public:
         const Q23 toDelay = stepDcBlock256 (mulImmediate15 (sat24 (hpIn + fbLp_), 127, 96, 7), dcAcc_);
         buf_[static_cast<std::size_t> (write_)] = packDelay16 (toDelay);
         write_ = (write_ + 1) & mask;
+        if (filled_ < size)
+            ++filled_;
 
         const Q23 tapL = mulSplit15 (tapLRaw, lvlSplit_.hi, lvlSplit_.lo);
         const Q23 tapR = mulSplit15 (tapRRaw, lvlSplit_.hi, lvlSplit_.lo);
@@ -760,7 +776,7 @@ public:
         }
 
         const PresetQ23& p = preset (type_);
-        int write = write_;
+        int write = write_, filled = filled_;
         Q23 phase = phase_, lpIn = lpIn_, fbLp = fbLp_, wetL = wetL_, wetR = wetR_;
         std::int64_t dcAcc = dcAcc_;
         const Coeff15 lvlSplit = lvlSplit_;
@@ -775,8 +791,8 @@ public:
 
             const std::int32_t dLQ16 = std::max<std::int32_t> (65536, static_cast<std::int32_t> (((static_cast<std::int64_t> (absP) * p.modQ16) >> 23) + p.baseQ16));
             const std::int32_t dRQ16 = std::max<std::int32_t> (65536, static_cast<std::int32_t> (((static_cast<std::int64_t> (invP) * p.modQ16) >> 23) + p.baseQ16 + p.dRQ16));
-            const Q23 tapLRaw = readQ23At (bufPtr, write, dLQ16);
-            const Q23 tapRRaw = readQ23At (bufPtr, write, dRQ16);
+            const Q23 tapLRaw = readQ23At (bufPtr, write, filled, dLQ16);
+            const Q23 tapRRaw = readQ23At (bufPtr, write, filled, dRQ16);
 
             const Q23 dL = bufL[i], dR = bufR[i];
             const Q23 m = (dL >> 1) + (dR >> 1);
@@ -791,6 +807,8 @@ public:
             const Q23 toDelay = stepDcBlock256 (mulImmediate15 (sat24 (hpIn + fbLp), 127, 96, 7), dcAcc);
             bufPtr[static_cast<std::size_t> (write)] = packDelay16 (toDelay);
             write = (write + 1) & mask;
+            if (filled < size)
+                ++filled;
 
             const Q23 tapL = mulSplit15 (tapLRaw, lvlSplit.hi, lvlSplit.lo);
             const Q23 tapR = mulSplit15 (tapRRaw, lvlSplit.hi, lvlSplit.lo);
@@ -805,7 +823,7 @@ public:
             bufR[i] = sat24 (mul8 (dR, 116, 7) + mul8 (wetR, 116, 7));
         }
 
-        write_ = write; phase_ = phase;
+        write_ = write; filled_ = filled; phase_ = phase;
         lpIn_ = lpIn; fbLp_ = fbLp; dcAcc_ = dcAcc; wetL_ = wetL; wetR_ = wetR;
     }
 
@@ -922,26 +940,26 @@ private:
         };
     }
 
-    static TRANCERA_FORCE_INLINE Q23 readQ23At (const std::uint16_t* buf, int write, std::int32_t delayQ16) noexcept
+    static TRANCERA_FORCE_INLINE Q23 readQ23At (const std::uint16_t* buf, int write, int filled, std::int32_t delayQ16) noexcept
     {
         const std::int32_t whole = delayQ16 >> 16;
         const std::int32_t frac = delayQ16 & 0xFFFF;
         const std::int32_t idx = (write - whole) & mask;
-        const Q23 a = unpackDelay16 (buf[static_cast<std::size_t> (idx)]);
-        const Q23 b = unpackDelay16 (buf[static_cast<std::size_t> ((idx - 1) & mask)]);
+        const Q23 a = (whole >= 1 && whole <= filled) ? unpackDelay16 (buf[static_cast<std::size_t> (idx)]) : 0;
+        const Q23 b = (whole >= 0 && whole < filled) ? unpackDelay16 (buf[static_cast<std::size_t> ((idx - 1) & mask)]) : 0;
         return static_cast<Q23> (a + ((static_cast<std::int64_t> (b - a) * frac) >> 16));
     }
 
     Q23 readQ23 (std::int32_t delayQ16) const noexcept
     {
-        return readQ23At (buf_.data(), write_, delayQ16);
+        return readQ23At (buf_.data(), write_, filled_, delayQ16);
     }
 
     enum class FadeState : std::uint8_t { Idle, FadeOut, FadeIn };
 
     static constexpr int size = 8192, mask = size - 1;
     std::array<std::uint16_t, size> buf_ {};
-    int write_ { 0 };
+    int write_ { 0 }, filled_ { 0 };
     ChorusType type_ { ChorusType::SuperSlow }, pendingType_ { ChorusType::SuperSlow };
     int typeFade_ { 256 };
     FadeState fadeState_ { FadeState::Idle };

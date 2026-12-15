@@ -1,5 +1,7 @@
 #include "TranceraEngine.h"
 
+#include "ProtocodusDSP/Control/Smoother.h"
+
 namespace trancera
 {
 namespace
@@ -149,7 +151,7 @@ void Engine::prepare (double hostRate, std::uint32_t seed, bool dualCapable)
     hostRate_ = hostRate;
     dualCapable_ = dualCapable;
     resampler_.prepare (hostRate);
-    volAlpha_ = 1.0 - protocodus::dsp::math::Exp (-1.0 / (0.005 * std::max (hostRate, 8000.0)));
+    volAlpha_ = protocodus::dsp::control::BatchGlide::CoefficientForSamples (0.005 * std::max (hostRate, 8000.0));
     output_.prepare (OutputNode::Rack);
     partOutput_[0].prepare (OutputNode::Rack);
     partOutput_[1].prepare (OutputNode::Rack);
@@ -1908,9 +1910,7 @@ void Engine::render (float* left, float* right, int frames,
     wasIdle_ = false;
 
     const double volTarget = volume_;
-    const bool volSteady = fastAbs (volCur_ - volTarget) < 1.0e-7;
-    if (volSteady)
-        volCur_ = volTarget;
+    bool volSteady = (volCur_ == volTarget);
 
     if (resampler_.isPassthrough())
     {
@@ -1942,7 +1942,7 @@ void Engine::render (float* left, float* right, int frames,
             {
                 for (int i = 0; i < n; ++i)
                 {
-                    volCur_ += (volTarget - volCur_) * volAlpha_;
+                    volCur_ = protocodus::dsp::control::SettlingGlide (volCur_, volTarget, volAlpha_, 1.0e-7);
                     left[pos + i] = static_cast<float> (volCur_ * out[i].l);
                     right[pos + i] = static_cast<float> (volCur_ * out[i].r);
                     if (needA)
@@ -1956,8 +1956,7 @@ void Engine::render (float* left, float* right, int frames,
                         partBRight[pos + i] = static_cast<float> (volCur_ * outB[i].r);
                     }
                 }
-                if (fastAbs (volCur_ - volTarget) < 1.0e-7)
-                    volCur_ = volTarget;
+                volSteady = (volCur_ == volTarget);
             }
             pos += n;
         }
@@ -2000,7 +1999,7 @@ void Engine::render (float* left, float* right, int frames,
                     partResampler_[1].advanceIdle (sub);
                 for (int i = 0; i < sub; ++i)
                 {
-                    volCur_ += (volTarget - volCur_) * volAlpha_;
+                    volCur_ = protocodus::dsp::control::SettlingGlide (volCur_, volTarget, volAlpha_, 1.0e-7);
                     left[pos + i] = static_cast<float> (volCur_ * left[pos + i]);
                     right[pos + i] = static_cast<float> (volCur_ * right[pos + i]);
                     if (needA)
@@ -2014,8 +2013,7 @@ void Engine::render (float* left, float* right, int frames,
                         partBRight[pos + i] = static_cast<float> (volCur_ * partBRight[pos + i]);
                     }
                 }
-                if (fastAbs (volCur_ - volTarget) < 1.0e-7)
-                    volCur_ = volTarget;
+                volSteady = (volCur_ == volTarget);
             }
         }
         else
@@ -2024,7 +2022,7 @@ void Engine::render (float* left, float* right, int frames,
             {
                 const Stereo out = resampler_.process ([this] { return tick(); });
                 if (! volSteady)
-                    volCur_ += (volTarget - volCur_) * volAlpha_;
+                    volCur_ = protocodus::dsp::control::SettlingGlide (volCur_, volTarget, volAlpha_, 1.0e-7);
                 const double g = volSteady ? volTarget : volCur_;
                 left[pos + i] = static_cast<float> (g * out.l);
                 right[pos + i] = static_cast<float> (g * out.r);
@@ -2044,8 +2042,7 @@ void Engine::render (float* left, float* right, int frames,
                     std::fill_n (partBRight + pos, sub, 0.0f);
                 }
             }
-            if (! volSteady && fastAbs (volCur_ - volTarget) < 1.0e-7)
-                volCur_ = volTarget;
+            volSteady = (volCur_ == volTarget);
         }
         pos += sub;
     }
