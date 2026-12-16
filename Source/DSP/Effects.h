@@ -5,7 +5,7 @@
 #include "TranceraPatch.h"
 #include "Mapping.h"
 #include "ProtocodusDSP/Filters/OnePole.h"
-#include "ProtocodusDSP/Waveshapers/AdaaShaper.h"
+#include "ProtocodusDSP/Waveshapers/PolyAdaa.h"
 
 #include <array>
 #include <vector>
@@ -562,8 +562,14 @@ public:
         setExpPole (distHp_, 0.01975);
         setExpPole (distLp_, 0.54325);
         setExpPole (distDc_, 0.001708);
-        distTable_.Build ([] (double x) noexcept { return protocodus::dsp::math::Tanh (x); }, -12.0, 12.0);
-        distAdaa_.Reset (distTable_, 0.0);
+        const protocodus::dsp::waveshapers::PolyAdaaConfig distCfg {
+            protocodus::dsp::waveshapers::PolyAdaaOrder::Cubic4,
+            protocodus::dsp::waveshapers::PolyAdaaQuadrature::Gauss6,
+            true,
+            true
+        };
+        distAdaa_.Configure (distCfg);
+        distAdaa_.Reset();
     }
 
     void setMonoOutput (bool mono) noexcept { monoOutput_ = mono; }
@@ -885,8 +891,8 @@ private:
         distHp_.Reset();
         distLp_.Reset();
         distDc_.Reset();
-        distAdaa_.Reset (distTable_, 0.0);
-        distActive_ = false;
+        distAdaa_.Reset();
+        distDryPrev_ = protocodus::dsp::math::Double2::Splat (0.0);
     }
 
     TRANCERA_FORCE_INLINE StereoQ23 processDistortionStereo (StereoQ23 dry) noexcept
@@ -896,8 +902,14 @@ private:
             resetDistortionState();
             return dry;
         }
+        const double curDryL = fromQ23 (dry.l);
+        const double curDryR = fromQ23 (dry.r);
+        const double dryL = distDryPrev_[0];
+        const double dryR = distDryPrev_[1];
+        distDryPrev_ = protocodus::dsp::math::Double2::Of (curDryL, curDryR);
+
         const protocodus::dsp::math::Double2 x = protocodus::dsp::math::Double2::Of (
-            fromQ23 (dry.l) * 12.0, fromQ23 (dry.r) * 12.0);
+            curDryL * 12.0, curDryR * 12.0);
         const protocodus::dsp::math::Double2 hpLow = distHp_.Process (x);
         distHp_.Flush (1.0e-24);
 
@@ -906,21 +918,18 @@ private:
         const protocodus::dsp::math::Double2 shaped = (x - hpLow) + hpLow * hpMix;
         const double mix = 1.0 - (1.0 - u) * (1.0 - u);
         const double drive = 1.0 + u * (2.5 + 11.5 * u);
-        const double wL = shaped[0] * drive;
-        const double wR = shaped[1] * drive;
+        const protocodus::dsp::math::Double2 w = shaped * drive;
         const double bias = 0.14 * u;
-        if (! distActive_)
-        {
-            distAdaa_.Reset (distTable_, bias);
-            distActive_ = true;
-        }
-        const protocodus::dsp::math::Double2 v = protocodus::dsp::math::Double2::Of (
-            (wL >= 0.0 ? wL * 1.12 : wL * 0.88) + bias,
-            (wR >= 0.0 ? wR * 1.12 : wR * 0.88) + bias);
-        const protocodus::dsp::math::Double2 adaa = distAdaa_.Process (distTable_, v, 0.0);
-        const double biasOffset = distTable_.Value (bias);
+        const double biasOffset = protocodus::dsp::math::TanhEstrin (bias);
+        const protocodus::dsp::math::Double2 sat = distAdaa_.ProcessPair (
+            w, [bias, biasOffset] (protocodus::dsp::math::Double2 s) noexcept
+            {
+                const protocodus::dsp::math::Double2 asym = protocodus::dsp::math::SelectGreater (
+                    s, protocodus::dsp::math::Double2::Splat (0.0), s * 1.12, s * 0.88);
+                return protocodus::dsp::math::TanhEstrin (asym + bias) - biasOffset;
+            });
         const double makeup = 0.80 - 0.20 * u;
-        const protocodus::dsp::math::Double2 satScaled = (adaa - protocodus::dsp::math::Double2::Splat (biasOffset)) * makeup;
+        const protocodus::dsp::math::Double2 satScaled = sat * makeup;
 
         const protocodus::dsp::math::Double2 lpOut = distLp_.Process (satScaled);
         distLp_.Flush (1.0e-24);
@@ -928,12 +937,12 @@ private:
         distDc_.Flush (1.0e-24);
 
         const protocodus::dsp::math::Double2 wet = (lpOut - dcLow) * (1.0 / 12.0);
-        const double dryL = fromQ23 (dry.l);
-        const double dryR = fromQ23 (dry.r);
         const double outL = dryL + mix * (wet[0] - dryL);
         const double outR = dryR + mix * (wet[1] - dryR);
-        const double scaledL = std::clamp (outL, -1.0, 1.0) * static_cast<double> (kQ23Max);
-        const double scaledR = std::clamp (outR, -1.0, 1.0) * static_cast<double> (kQ23Max);
+        const double clampedL = protocodus::dsp::math::IsFinite (outL) ? std::clamp (outL, -1.0, 1.0) : 0.0;
+        const double clampedR = protocodus::dsp::math::IsFinite (outR) ? std::clamp (outR, -1.0, 1.0) : 0.0;
+        const double scaledL = clampedL * static_cast<double> (kQ23Max);
+        const double scaledR = clampedR * static_cast<double> (kQ23Max);
         return {
             sat24 (static_cast<std::int32_t> (scaledL + (scaledL >= 0.0 ? 0.5 : -0.5))),
             sat24 (static_cast<std::int32_t> (scaledR + (scaledR >= 0.0 ? 0.5 : -0.5)))
@@ -968,9 +977,9 @@ private:
     Q23 lpIn_ { 0 }, fbLp_ { 0 }, wetL_ { 0 }, wetR_ { 0 };
     std::int64_t dcAcc_ { 0 };
     protocodus::dsp::filters::OnePoleSectionPair distHp_ {}, distLp_ {}, distDc_ {};
-    protocodus::dsp::waveshapers::AdaaTable<1024> distTable_ {};
-    protocodus::dsp::waveshapers::Adaa1Pair distAdaa_ {};
-    bool distActive_ { false };
+    protocodus::dsp::waveshapers::PolyAdaaShaper distAdaa_ {};
+    protocodus::dsp::math::Double2 distDryPrev_ { protocodus::dsp::math::Double2::Splat (0.0) };
     bool lvlMoving_ { false }, fresh_ { true }, monoOutput_ { false };
 };
+static_assert (alignof (Chorus) <= 8, "Chorus alignment must stay <= 8");
 } // namespace trancera

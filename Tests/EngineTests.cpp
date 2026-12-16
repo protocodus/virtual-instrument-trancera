@@ -4,6 +4,7 @@
 #include "../Source/DSP/TranceraControls.h"
 #include "../Source/DSP/TranceraEngine.h"
 #include "../Source/DSP/TranceraSysEx.h"
+#include "ProtocodusDSP/Spectral/Fft.h"
 
 #include <memory>
 #include <algorithm>
@@ -11,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <limits>
 #include <new>
 #include <string>
 #include <vector>
@@ -692,6 +694,56 @@ void effects()
             chorusSnapExact = chorusSnapExact && dy.l == fy.l && dy.r == fy.r;
         }
         check (chorusSnapExact, "Chorus snap() pending-type mode switch resets horizon bit-identically");
+
+        // 4) Direct Distortion O(1) reset() bit-parity (including distDryPrev_ and PolyAdaaShaper state)
+        //    and level=0 clear parity on both block and scalar paths.
+        dirtyFillChorus (*dirty, fillIdx);
+        dirty->configure (ChorusType::Distortion, 127);
+        dirty->snap();
+        for (int i = 0; i < 1024; ++i)
+            (void) dirty->processMixQ23 ({ acSampleL (fillIdx + i), acSampleR (fillIdx + i) });
+        dirty->reset();
+        auto freshDist = std::make_unique<Chorus>();
+        dirty->configure (ChorusType::Distortion, 127);
+        dirty->snap();
+        freshDist->configure (ChorusType::Distortion, 127);
+        freshDist->snap();
+
+        bool distResetExact = true;
+        for (int phase = 0; phase < 3; ++phase)
+        {
+            if (phase == 1)
+            {
+                dirty->configure (ChorusType::Distortion, 0);
+                dirty->snap();
+                freshDist->configure (ChorusType::Distortion, 0);
+                freshDist->snap();
+            }
+            else if (phase == 2)
+            {
+                dirty->configure (ChorusType::Distortion, 96);
+                dirty->snap();
+                freshDist->configure (ChorusType::Distortion, 96);
+                freshDist->snap();
+            }
+            constexpr int kBlk = 256;
+            std::array<Q23, kBlk> dL {}, dR {}, fL {}, fR {};
+            for (int k = 0; k < kBlk; ++k)
+            {
+                const int sIdx = phase * kBlk + k;
+                dL[static_cast<std::size_t> (k)] = fL[static_cast<std::size_t> (k)] = acSampleL (sIdx);
+                dR[static_cast<std::size_t> (k)] = fR[static_cast<std::size_t> (k)] = acSampleR (sIdx);
+            }
+            dirty->processBlockMixQ23 (dL.data(), dR.data(), kBlk);
+            freshDist->processBlockMixQ23 (fL.data(), fR.data(), kBlk);
+            for (int k = 0; k < kBlk; ++k)
+            {
+                distResetExact = distResetExact
+                                 && dL[static_cast<std::size_t> (k)] == fL[static_cast<std::size_t> (k)]
+                                 && dR[static_cast<std::size_t> (k)] == fR[static_cast<std::size_t> (k)];
+            }
+        }
+        check (distResetExact, "Chorus Distortion reset() and level=0 clear are bit-identical to fresh instance");
     }
 }
 
@@ -1111,6 +1163,212 @@ void multiFxTypes()
                        "Distortion single-sample and block processing are bit-exact");
             }
         }
+    }
+
+    // PolyAdaaShaper aliasing reduction vs naive waveshaping, 1-sample dry/wet alignment, and NaN/Inf/flush recovery.
+    {
+        static_assert (alignof (Chorus) <= 8, "Chorus alignment must stay <= 8");
+
+        constexpr int kFftN = 4096;
+        constexpr int kSettle = 1024;
+        constexpr int kBin = 596; // ~12.83 kHz at kEngineRate = 88.2 kHz
+        const double w = kTwoPi * static_cast<double> (kBin) / static_cast<double> (kFftN);
+        constexpr int kLevel = 96;
+        constexpr double kAmp = 0.05;
+
+        Chorus ch;
+        ch.reset();
+        ch.configure (ChorusType::Distortion, kLevel);
+        ch.snap();
+
+        protocodus::dsp::filters::OnePoleSectionPair refHp, refLp, refDc;
+        auto setExpPole = [] (protocodus::dsp::filters::OnePoleSectionPair& f, double g) noexcept
+        {
+            protocodus::dsp::filters::OnePoleSection s;
+            s.SetCoefficients (g, 0.0, g - 1.0);
+            f.SetCoefficients (s);
+        };
+        setExpPole (refHp, 0.01975);
+        setExpPole (refLp, 0.54325);
+        setExpPole (refDc, 0.001708);
+
+        const Q23 distLvl = static_cast<Q23> ((static_cast<std::int64_t> (kLevel) * kQ23One) / 127);
+        const double u = static_cast<double> (distLvl) * (1.0 / static_cast<double> (kQ23One));
+        const double hpMix = 1.0 - 0.75 * std::min (1.0, u * 1.4);
+        const double mix = 1.0 - (1.0 - u) * (1.0 - u);
+        const double drive = 1.0 + u * (2.5 + 11.5 * u);
+        const double bias = 0.14 * u;
+        const double biasOff = protocodus::dsp::math::TanhEstrin (bias);
+        const double makeup = 0.80 - 0.20 * u;
+
+        std::vector<double> sigPoly (kFftN), sigNaive (kFftN);
+        for (int i = 0; i < kFftN + kSettle; ++i)
+        {
+            const double dry = kAmp * std::sin (w * i);
+            const Stereo y = ch.processMix ({ dry, dry });
+
+            const double dryQ = fromQ23 (toQ23 (dry));
+            const protocodus::dsp::math::Double2 x = protocodus::dsp::math::Double2::Splat (dryQ * 12.0);
+            const protocodus::dsp::math::Double2 hpLow = refHp.Process (x);
+            refHp.Flush (1.0e-24);
+            const protocodus::dsp::math::Double2 shaped = (x - hpLow) + hpLow * hpMix;
+            const protocodus::dsp::math::Double2 ws = shaped * drive;
+            const protocodus::dsp::math::Double2 asym = protocodus::dsp::math::SelectGreater (
+                ws, protocodus::dsp::math::Double2::Splat (0.0), ws * 1.12, ws * 0.88);
+            const protocodus::dsp::math::Double2 sat = (protocodus::dsp::math::TanhEstrin (asym + bias) - biasOff) * makeup;
+            const protocodus::dsp::math::Double2 lpOut = refLp.Process (sat);
+            refLp.Flush (1.0e-24);
+            const protocodus::dsp::math::Double2 dcLow = refDc.Process (lpOut);
+            refDc.Flush (1.0e-24);
+            const double wet = (lpOut[0] - dcLow[0]) / 12.0;
+            const double outNaive = dryQ + mix * (wet - dryQ);
+            const Q23 nq = sat24 (mul8 (sat24 (static_cast<std::int32_t> (std::clamp (outNaive, -1.0, 1.0) * kQ23Max)), 116, 7));
+
+            if (i >= kSettle)
+            {
+                sigPoly[static_cast<std::size_t> (i - kSettle)] = y.l;
+                sigNaive[static_cast<std::size_t> (i - kSettle)] = fromQ23 (nq);
+            }
+        }
+
+        auto measureAliasDb = [&] (const std::vector<double>& sig, int maxBin) -> double
+        {
+            protocodus::dsp::spectral::RealFft<double, kFftN> fft;
+            std::vector<double> re (kFftN / 2 + 1), im (kFftN / 2 + 1);
+            fft.Forward (sig.data(), re.data(), im.data());
+            auto isHarmonic = [&] (int b) noexcept
+            {
+                for (int h = 1; h * kBin <= kFftN / 2; ++h)
+                    if (b == h * kBin)
+                        return true;
+                return false;
+            };
+            const double pFund = re[kBin] * re[kBin] + im[kBin] * im[kBin];
+            double pAlias = 0.0;
+            for (int b = 1; b <= maxBin; ++b)
+                if (! isHarmonic (b))
+                    pAlias += re[b] * re[b] + im[b] * im[b];
+            return 10.0 * std::log10 (std::max (pAlias, 1.0e-30) / std::max (pFund, 1.0e-30));
+        };
+
+        const double naive20Db = measureAliasDb (sigNaive, 928);
+        const double poly20Db = measureAliasDb (sigPoly, 928);
+        const double naiveFullDb = measureAliasDb (sigNaive, kFftN / 2);
+        const double polyFullDb = measureAliasDb (sigPoly, kFftN / 2);
+        check (naive20Db - poly20Db > 20.0,
+               "PolyADAA Distortion cuts audio-band (<20 kHz) aliasing by > 20 dB vs naive");
+        check (naiveFullDb - polyFullDb > 14.0,
+               "PolyADAA Distortion cuts fullband aliasing by > 14 dB vs naive");
+
+        // Dry/wet 1-sample latency alignment and comb-free magnitude response.
+        Chorus cDelay;
+        cDelay.reset();
+        cDelay.configure (ChorusType::Distortion, 1);
+        cDelay.snap();
+        const Stereo yImp0 = cDelay.processMix ({ 0.02, 0.02 });
+        const Stereo yImp1 = cDelay.processMix ({ 0.0, 0.0 });
+        check (std::abs (yImp0.l) < 1e-4 && yImp1.l > 0.015,
+               "Distortion delays dry path by 1 sample to match PolyAdaaShaper latency");
+
+        // distLvl_ <= 0 clears 1-sample dry delay state cleanly.
+        cDelay.configure (ChorusType::Distortion, 127);
+        cDelay.snap();
+        (void) cDelay.processMix ({ 0.25, -0.25 });
+        cDelay.configure (ChorusType::Distortion, 0);
+        cDelay.snap();
+        const StereoQ23 passthrough = cDelay.processMixQ23 ({ toQ23 (0.1), toQ23 (-0.1) });
+        check (passthrough.l == sat24 (mul8 (toQ23 (0.1), 116, 7))
+               && passthrough.r == sat24 (mul8 (toQ23 (-0.1), 116, 7)),
+               "Distortion level=0 passes dry cleanly while resetting delay state");
+        cDelay.configure (ChorusType::Distortion, 64);
+        cDelay.snap();
+        const Stereo afterClear = cDelay.processMix ({ 0.0, 0.0 });
+        check (afterClear.l == 0.0 && afterClear.r == 0.0,
+               "Distortion level=0 clears 1-sample dry history with zero leak on re-enable");
+
+        double mag1kDb = 0.0;
+        double mag20kDb = 0.0;
+        for (const int bin : { 46, 929 }) // ~991 Hz, ~20004 Hz
+        {
+            Chorus cAlign;
+            cAlign.reset();
+            cAlign.configure (ChorusType::Distortion, 48);
+            cAlign.snap();
+            const double wb = kTwoPi * static_cast<double> (bin) / static_cast<double> (kFftN);
+            std::complex<double> sumY (0.0), sumRef1 (0.0);
+            for (int i = 0; i < kFftN + kSettle; ++i)
+            {
+                const double d = 1.0e-3 * std::sin (wb * i);
+                const Stereo y = cAlign.processMix ({ d, d });
+                if (i >= kSettle)
+                {
+                    const std::complex<double> ej = std::polar (1.0, -wb * i);
+                    sumY += y.l * ej;
+                    sumRef1 += (1.0e-3 * std::sin (wb * (i - 1))) * ej;
+                }
+            }
+            const double magDb = 20.0 * std::log10 (std::abs (sumY) / std::abs (sumRef1));
+            const double delayVsDry1 = -std::arg (sumY / sumRef1) / wb;
+            check (std::abs (delayVsDry1) < 1.1,
+                   "Distortion wet/dry phase delay aligns within 1.1 samples of 1-sample dry");
+            if (bin == 46)
+                mag1kDb = magDb;
+            else
+                mag20kDb = magDb;
+        }
+        check ((mag1kDb - mag20kDb) < 5.5,
+               "Distortion 1-sample dry delay avoids high-frequency dry/wet comb notch at 20 kHz");
+
+        // NaN / +/-Inf / +36 dBFS spike & flush recovery for PolyAdaaShaper and Chorus Distortion.
+        protocodus::dsp::waveshapers::PolyAdaaShaper shaper;
+        shaper.Configure ({
+            protocodus::dsp::waveshapers::PolyAdaaOrder::Cubic4,
+            protocodus::dsp::waveshapers::PolyAdaaQuadrature::Gauss6,
+            true,
+            true
+        });
+        shaper.Reset();
+        auto tanhPairFn = [] (protocodus::dsp::math::Double2 s) noexcept
+        {
+            return protocodus::dsp::math::TanhEstrin (s);
+        };
+        auto tanhScalarFn = [] (double s) noexcept
+        {
+            return protocodus::dsp::math::TanhEstrin (s);
+        };
+        const double dNan = std::numeric_limits<double>::quiet_NaN();
+        const double dInf = std::numeric_limits<double>::infinity();
+        const double sNan = shaper.Process (dNan, tanhScalarFn);
+        const double sInf = shaper.Process (dInf, tanhScalarFn);
+        const auto pBothNan = shaper.ProcessPair (protocodus::dsp::math::Double2::Of (dNan, -dInf), tanhPairFn);
+        const auto pOneNan = shaper.ProcessPair (protocodus::dsp::math::Double2::Of (dNan, 0.25), tanhPairFn);
+        const auto pSpike = shaper.ProcessPair (protocodus::dsp::math::Double2::Of (1.0e20, -1.0e20), tanhPairFn);
+        check (std::isfinite (sNan) && std::isfinite (sInf)
+               && std::isfinite (pBothNan[0]) && std::isfinite (pBothNan[1])
+               && std::isfinite (pOneNan[0]) && std::isfinite (pOneNan[1])
+               && std::isfinite (pSpike[0]) && std::isfinite (pSpike[1]),
+               "PolyAdaaShaper stays finite on NaN, +/-Inf, and 1e20 spikes");
+        for (int i = 0; i < 64; ++i)
+            (void) shaper.ProcessPair (protocodus::dsp::math::Double2::Splat (0.0), tanhPairFn);
+        for (int i = 0; i < 64; ++i)
+            (void) shaper.Process (0.0, tanhScalarFn);
+        const auto afterDrain = shaper.ProcessPair (protocodus::dsp::math::Double2::Splat (0.0), tanhPairFn);
+        check (afterDrain[0] == 0.0 && afterDrain[1] == 0.0 && shaper.IsSilent(),
+               "PolyAdaaShaper recovers from non-finite spikes and re-enters silent state");
+
+        Chorus cSpike;
+        cSpike.reset();
+        cSpike.configure (ChorusType::Distortion, 127);
+        cSpike.snap();
+        const Stereo yRail = cSpike.processMix ({ 64.0, -64.0 });
+        check (std::isfinite (yRail.l) && std::isfinite (yRail.r)
+               && std::abs (yRail.l) < 1.0 && std::abs (yRail.r) < 1.0,
+               "Chorus Distortion bounds +36 dBFS clamped input cleanly");
+        Stereo yDrain {};
+        for (int i = 0; i < 16384; ++i)
+            yDrain = cSpike.processMix ({ 0.0, 0.0 });
+        check (std::abs (yDrain.l) < 1e-6 && std::abs (yDrain.r) < 1e-6,
+               "Chorus Distortion drains cleanly back to silence after hot spike");
     }
 }
 
