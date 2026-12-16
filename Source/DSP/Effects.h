@@ -566,7 +566,7 @@ public:
             protocodus::dsp::waveshapers::PolyAdaaOrder::Cubic4,
             protocodus::dsp::waveshapers::PolyAdaaQuadrature::Gauss6,
             true,
-            true
+            false
         };
         distAdaa_.Configure (distCfg);
         distAdaa_.Reset();
@@ -892,7 +892,8 @@ private:
         distLp_.Reset();
         distDc_.Reset();
         distAdaa_.Reset();
-        distDryPrev_ = protocodus::dsp::math::Double2::Splat (0.0);
+        distDryPrev1_ = protocodus::dsp::math::Double2::Splat (0.0);
+        distDryPrev2_ = protocodus::dsp::math::Double2::Splat (0.0);
     }
 
     TRANCERA_FORCE_INLINE StereoQ23 processDistortionStereo (StereoQ23 dry) noexcept
@@ -904,9 +905,10 @@ private:
         }
         const double curDryL = fromQ23 (dry.l);
         const double curDryR = fromQ23 (dry.r);
-        const double dryL = distDryPrev_[0];
-        const double dryR = distDryPrev_[1];
-        distDryPrev_ = protocodus::dsp::math::Double2::Of (curDryL, curDryR);
+        const double dryL = distDryPrev2_[0];
+        const double dryR = distDryPrev2_[1];
+        distDryPrev2_ = distDryPrev1_;
+        distDryPrev1_ = protocodus::dsp::math::Double2::Of (curDryL, curDryR);
 
         const protocodus::dsp::math::Double2 x = protocodus::dsp::math::Double2::Of (
             curDryL * 12.0, curDryR * 12.0);
@@ -978,7 +980,8 @@ private:
     std::int64_t dcAcc_ { 0 };
     protocodus::dsp::filters::OnePoleSectionPair distHp_ {}, distLp_ {}, distDc_ {};
     protocodus::dsp::waveshapers::PolyAdaaShaper distAdaa_ {};
-    protocodus::dsp::math::Double2 distDryPrev_ { protocodus::dsp::math::Double2::Splat (0.0) };
+    protocodus::dsp::math::Double2 distDryPrev1_ { protocodus::dsp::math::Double2::Splat (0.0) };
+    protocodus::dsp::math::Double2 distDryPrev2_ { protocodus::dsp::math::Double2::Splat (0.0) };
     bool lvlMoving_ { false }, fresh_ { true }, monoOutput_ { false };
 };
 static_assert (alignof (Chorus) <= 8, "Chorus alignment must stay <= 8");
