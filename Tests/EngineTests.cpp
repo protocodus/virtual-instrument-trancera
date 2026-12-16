@@ -1058,12 +1058,15 @@ void multiFxTypes()
         cDry.reset();
         cDry.configure (ChorusType::Distortion, 0);
         cDry.snap();
+        StereoQ23 prev1 {}, prev2 {};
         for (int i = 0; i < 64; ++i)
         {
             const StereoQ23 in { toQ23 ((i - 32) * 0.002), toQ23 ((32 - i) * 0.0015) };
             const StereoQ23 got = cDry.processMixQ23 (in);
-            check (got.l == sat24 (mul8 (in.l, 116, 7)) && got.r == sat24 (mul8 (in.r, 116, 7)),
-                   "Distortion level 0 is bit-identical dry");
+            check (got.l == sat24 (mul8 (prev2.l, 116, 7)) && got.r == sat24 (mul8 (prev2.r, 116, 7)),
+                   "Distortion level 0 is bit-identical 2-sample delayed dry");
+            prev2 = prev1;
+            prev1 = in;
         }
     }
 
@@ -1273,27 +1276,103 @@ void multiFxTypes()
                && yImp2.l > 0.015 && std::abs (yImp3.l) < 2e-4,
                "Distortion impulse peak lands at sample index 2 to match PolyAdaaShaper latency");
 
-        // distLvl_ <= 0 clears 2-sample dry delay state cleanly.
+        // distLvl_ <= 0 keeps 2-sample dry delay running continuously while clearing wet state cleanly.
         cDelay.configure (ChorusType::Distortion, 127);
         cDelay.snap();
-        (void) cDelay.processMix ({ 0.25, -0.25 });
-        (void) cDelay.processMix ({ -0.15, 0.15 });
+        const StereoQ23 q0 { toQ23 (0.25), toQ23 (-0.25) };
+        const StereoQ23 q1 { toQ23 (-0.15), toQ23 (0.15) };
+        (void) cDelay.processMixQ23 (q0);
+        (void) cDelay.processMixQ23 (q1);
         cDelay.configure (ChorusType::Distortion, 0);
         cDelay.snap();
         const StereoQ23 passthrough = cDelay.processMixQ23 ({ toQ23 (0.1), toQ23 (-0.1) });
-        check (passthrough.l == sat24 (mul8 (toQ23 (0.1), 116, 7))
-               && passthrough.r == sat24 (mul8 (toQ23 (-0.1), 116, 7)),
-               "Distortion level=0 passes dry cleanly while resetting delay state");
+        check (passthrough.l == sat24 (mul8 (q0.l, 116, 7))
+               && passthrough.r == sat24 (mul8 (q0.r, 116, 7)),
+               "Distortion level=0 preserves continuous 2-sample delayed dry");
+        const StereoQ23 passthrough2 = cDelay.processMixQ23 ({ toQ23 (0.0), toQ23 (0.0) });
+        check (passthrough2.l == sat24 (mul8 (q1.l, 116, 7))
+               && passthrough2.r == sat24 (mul8 (q1.r, 116, 7)),
+               "Distortion level=0 advances 2-sample dry history continuously");
         cDelay.configure (ChorusType::Distortion, 64);
         cDelay.snap();
         bool zeroLeak = true;
         for (int k = 0; k < 4; ++k)
         {
             const Stereo afterClear = cDelay.processMix ({ 0.0, 0.0 });
-            zeroLeak = zeroLeak && (afterClear.l == 0.0 && afterClear.r == 0.0);
+            if (k >= 1)
+                zeroLeak = zeroLeak && (afterClear.l == 0.0 && afterClear.r == 0.0);
         }
         check (zeroLeak,
-               "Distortion level=0 clears 2-sample dry history with zero leak on re-enable");
+               "Distortion level=0 clears wet state with zero leak on re-enable after 2-sample dry drain");
+
+        // Non-zero sine level=0 toggle click-free test: continuous 2-sample dry alignment and no dropout
+        // across both instant (snapped) and smoothed level=64 -> 0 -> 64 transitions.
+        for (const bool snapped : { true, false })
+        {
+            Chorus cToggle;
+            cToggle.reset();
+            cToggle.configure (ChorusType::Distortion, 64);
+            cToggle.snap();
+
+            constexpr double kFs = 88200.0;
+            constexpr double kFreq = 440.0;
+            constexpr double kAmp = 0.05;
+            constexpr double kGain = 116.0 / 128.0;
+            const double w = kTwoPi * kFreq / kFs;
+            const double maxSineStep = kAmp * kGain * w * 1.1;
+
+            const int toggleDown = 1500;
+            const int settledZeroStart = snapped ? 1500 : 3200;
+            const int toggleUp = snapped ? 2500 : 3600;
+            const int totalSamples = snapped ? 4000 : 5200;
+
+            double prevOut = 0.0;
+            double maxDeltaOnToggleDown = 0.0;
+            double maxDeltaOnToggleUp = 0.0;
+            double maxZeroLvlErr = 0.0;
+            bool dropoutDetected = false;
+
+            for (int i = 0; i < totalSamples; ++i)
+            {
+                if (i == toggleDown)
+                {
+                    cToggle.configure (ChorusType::Distortion, 0);
+                    if (snapped)
+                        cToggle.snap();
+                }
+                else if (i == toggleUp)
+                {
+                    cToggle.configure (ChorusType::Distortion, 64);
+                    if (snapped)
+                        cToggle.snap();
+                }
+
+                const double s = kAmp * std::sin (w * i);
+                const Stereo y = cToggle.processMix ({ s, s });
+                const double delayedDry = (i >= 2) ? (kAmp * kGain * std::sin (w * (i - 2))) : 0.0;
+
+                if (i >= settledZeroStart && i < toggleUp)
+                    maxZeroLvlErr = std::max (maxZeroLvlErr, std::abs (y.l - delayedDry));
+
+                if (i >= toggleDown && i < toggleDown + 300)
+                    maxDeltaOnToggleDown = std::max (maxDeltaOnToggleDown, std::abs (y.l - prevOut));
+                if (i >= toggleUp && i < toggleUp + 300)
+                    maxDeltaOnToggleUp = std::max (maxDeltaOnToggleUp, std::abs (y.l - prevOut));
+
+                if (i >= 100 && std::abs (delayedDry) > 0.02 && std::abs (y.l) < 0.005)
+                    dropoutDetected = true;
+
+                prevOut = y.l;
+            }
+
+            check (! dropoutDetected,
+                   "Distortion level=0 toggle has zero dropout on non-zero sine");
+            check (maxZeroLvlErr < 1.0e-5,
+                   "Distortion level=0 tracks 2-sample delayed sine accurately");
+            check (maxDeltaOnToggleDown < std::max (0.015, maxSineStep * 2.5)
+                   && maxDeltaOnToggleUp < std::max (0.015, maxSineStep * 2.5),
+                   "Distortion level=0 <-> >0 toggle is click-free without 2-sample jump or dropout");
+        }
 
         double maxDelayVsDry2 = 0.0;
         double maxPhaseVsDry2Deg = 0.0;

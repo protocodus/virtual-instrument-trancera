@@ -886,29 +886,36 @@ private:
         return table[idx];
     }
 
-    void resetDistortionState() noexcept
+    void resetDistortionWetState() noexcept
     {
         distHp_.Reset();
         distLp_.Reset();
         distDc_.Reset();
         distAdaa_.Reset();
-        distDryPrev1_ = protocodus::dsp::math::Double2::Splat (0.0);
-        distDryPrev2_ = protocodus::dsp::math::Double2::Splat (0.0);
+    }
+
+    void resetDistortionState() noexcept
+    {
+        resetDistortionWetState();
+        distDryPrev1_ = {};
+        distDryPrev2_ = {};
     }
 
     TRANCERA_FORCE_INLINE StereoQ23 processDistortionStereo (StereoQ23 dry) noexcept
     {
+        // Keep the 2-sample dry delay continuous across level=0 <-> >0 transitions.
+        const StereoQ23 dry2 = distDryPrev2_;
+        distDryPrev2_ = distDryPrev1_;
+        distDryPrev1_ = dry;
         if (distLvl_ <= 0)
         {
-            resetDistortionState();
-            return dry;
+            resetDistortionWetState();
+            return dry2;
         }
         const double curDryL = fromQ23 (dry.l);
         const double curDryR = fromQ23 (dry.r);
-        const double dryL = distDryPrev2_[0];
-        const double dryR = distDryPrev2_[1];
-        distDryPrev2_ = distDryPrev1_;
-        distDryPrev1_ = protocodus::dsp::math::Double2::Of (curDryL, curDryR);
+        const double dryL = fromQ23 (dry2.l);
+        const double dryR = fromQ23 (dry2.r);
 
         const protocodus::dsp::math::Double2 x = protocodus::dsp::math::Double2::Of (
             curDryL * 12.0, curDryR * 12.0);
@@ -980,8 +987,7 @@ private:
     std::int64_t dcAcc_ { 0 };
     protocodus::dsp::filters::OnePoleSectionPair distHp_ {}, distLp_ {}, distDc_ {};
     protocodus::dsp::waveshapers::PolyAdaaShaper distAdaa_ {};
-    protocodus::dsp::math::Double2 distDryPrev1_ { protocodus::dsp::math::Double2::Splat (0.0) };
-    protocodus::dsp::math::Double2 distDryPrev2_ { protocodus::dsp::math::Double2::Splat (0.0) };
+    StereoQ23 distDryPrev1_ {}, distDryPrev2_ {};
     bool lvlMoving_ { false }, fresh_ { true }, monoOutput_ { false };
 };
 static_assert (alignof (Chorus) <= 8, "Chorus alignment must stay <= 8");
