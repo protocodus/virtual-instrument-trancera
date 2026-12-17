@@ -18,9 +18,6 @@ namespace trancera
 #else
 #define TRANCERA_FORCE_INLINE inline
 #endif
-TRANCERA_FORCE_INLINE double fastAbs (double x) noexcept { return protocodus::dsp::math::Abs (x); }
-TRANCERA_FORCE_INLINE double fastFloor (double x) noexcept { return protocodus::dsp::math::Floor (x); }
-TRANCERA_FORCE_INLINE double fastSqrt (double x) noexcept { return protocodus::dsp::math::Sqrt (x); }
 
 inline constexpr std::int32_t abs32 (std::int32_t x) noexcept
 {
@@ -82,11 +79,6 @@ inline double softClip (double x) noexcept
 {
     x = std::clamp (x, -3.0, 3.0);
     return x * (27.0 + x * x) / (27.0 + 9.0 * x * x);
-}
-
-inline double onePole (double hz, double rate = kEngineRate) noexcept
-{
-    return 1.0 - protocodus::dsp::math::Exp (-kTwoPi * hz / rate);
 }
 
 using Random = protocodus::dsp::math::Random;

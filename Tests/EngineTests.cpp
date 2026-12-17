@@ -1058,15 +1058,17 @@ void multiFxTypes()
         cDry.reset();
         cDry.configure (ChorusType::Distortion, 0);
         cDry.snap();
-        StereoQ23 prev1 {}, prev2 {};
+        std::array<StereoQ23, 4> prev {};
         for (int i = 0; i < 64; ++i)
         {
             const StereoQ23 in { toQ23 ((i - 32) * 0.002), toQ23 ((32 - i) * 0.0015) };
             const StereoQ23 got = cDry.processMixQ23 (in);
-            check (got.l == sat24 (mul8 (prev2.l, 116, 7)) && got.r == sat24 (mul8 (prev2.r, 116, 7)),
-                   "Distortion level 0 is bit-identical 2-sample delayed dry");
-            prev2 = prev1;
-            prev1 = in;
+            check (got.l == sat24 (mul8 (prev[3].l, 116, 7)) && got.r == sat24 (mul8 (prev[3].r, 116, 7)),
+                   "Distortion level 0 is bit-identical 4-sample delayed dry");
+            prev[3] = prev[2];
+            prev[2] = prev[1];
+            prev[1] = prev[0];
+            prev[0] = in;
         }
     }
 
@@ -1263,7 +1265,7 @@ void multiFxTypes()
         check (naiveFullDb - polyFullDb > 14.0,
                "PolyADAA Distortion cuts fullband aliasing by > 14 dB vs naive");
 
-        // Dry/wet 2-sample latency alignment and comb-free magnitude response across 1..20 kHz.
+        // Dry/wet 4-sample latency alignment and comb-free magnitude response across 1..20 kHz.
         Chorus cDelay;
         cDelay.reset();
         cDelay.configure (ChorusType::Distortion, 1);
@@ -1272,27 +1274,42 @@ void multiFxTypes()
         const Stereo yImp1 = cDelay.processMix ({ 0.0, 0.0 });
         const Stereo yImp2 = cDelay.processMix ({ 0.0, 0.0 });
         const Stereo yImp3 = cDelay.processMix ({ 0.0, 0.0 });
+        const Stereo yImp4 = cDelay.processMix ({ 0.0, 0.0 });
+        const Stereo yImp5 = cDelay.processMix ({ 0.0, 0.0 });
         check (std::abs (yImp0.l) < 1e-4 && std::abs (yImp1.l) < 2e-4
-               && yImp2.l > 0.015 && std::abs (yImp3.l) < 2e-4,
-               "Distortion impulse peak lands at sample index 2 to match PolyAdaaShaper latency");
+               && std::abs (yImp2.l) < 2e-4 && std::abs (yImp3.l) < 2e-4
+               && yImp4.l > 0.015 && std::abs (yImp5.l) < 2e-4,
+               "Distortion impulse peak lands at sample index 4 to match PolyAdaaShaper LinearPhaseFir5 latency");
 
-        // distLvl_ <= 0 keeps 2-sample dry delay running continuously while clearing wet state cleanly.
+        // distLvl_ <= 0 keeps 4-sample dry delay running continuously while clearing wet state cleanly.
         cDelay.configure (ChorusType::Distortion, 127);
         cDelay.snap();
         const StereoQ23 q0 { toQ23 (0.25), toQ23 (-0.25) };
         const StereoQ23 q1 { toQ23 (-0.15), toQ23 (0.15) };
+        const StereoQ23 q2 { toQ23 (0.12), toQ23 (-0.12) };
+        const StereoQ23 q3 { toQ23 (-0.08), toQ23 (0.08) };
         (void) cDelay.processMixQ23 (q0);
         (void) cDelay.processMixQ23 (q1);
+        (void) cDelay.processMixQ23 (q2);
+        (void) cDelay.processMixQ23 (q3);
         cDelay.configure (ChorusType::Distortion, 0);
         cDelay.snap();
-        const StereoQ23 passthrough = cDelay.processMixQ23 ({ toQ23 (0.1), toQ23 (-0.1) });
-        check (passthrough.l == sat24 (mul8 (q0.l, 116, 7))
-               && passthrough.r == sat24 (mul8 (q0.r, 116, 7)),
-               "Distortion level=0 preserves continuous 2-sample delayed dry");
+        const StereoQ23 passthrough0 = cDelay.processMixQ23 ({ toQ23 (0.1), toQ23 (-0.1) });
+        check (passthrough0.l == sat24 (mul8 (q0.l, 116, 7))
+               && passthrough0.r == sat24 (mul8 (q0.r, 116, 7)),
+               "Distortion level=0 preserves continuous 4-sample delayed dry");
+        const StereoQ23 passthrough1 = cDelay.processMixQ23 ({ toQ23 (0.0), toQ23 (0.0) });
+        check (passthrough1.l == sat24 (mul8 (q1.l, 116, 7))
+               && passthrough1.r == sat24 (mul8 (q1.r, 116, 7)),
+               "Distortion level=0 advances 4-sample dry history continuously (step 1)");
         const StereoQ23 passthrough2 = cDelay.processMixQ23 ({ toQ23 (0.0), toQ23 (0.0) });
-        check (passthrough2.l == sat24 (mul8 (q1.l, 116, 7))
-               && passthrough2.r == sat24 (mul8 (q1.r, 116, 7)),
-               "Distortion level=0 advances 2-sample dry history continuously");
+        check (passthrough2.l == sat24 (mul8 (q2.l, 116, 7))
+               && passthrough2.r == sat24 (mul8 (q2.r, 116, 7)),
+               "Distortion level=0 advances 4-sample dry history continuously (step 2)");
+        const StereoQ23 passthrough3 = cDelay.processMixQ23 ({ toQ23 (0.0), toQ23 (0.0) });
+        check (passthrough3.l == sat24 (mul8 (q3.l, 116, 7))
+               && passthrough3.r == sat24 (mul8 (q3.r, 116, 7)),
+               "Distortion level=0 advances 4-sample dry history continuously (step 3)");
         cDelay.configure (ChorusType::Distortion, 64);
         cDelay.snap();
         bool zeroLeak = true;
@@ -1303,9 +1320,9 @@ void multiFxTypes()
                 zeroLeak = zeroLeak && (afterClear.l == 0.0 && afterClear.r == 0.0);
         }
         check (zeroLeak,
-               "Distortion level=0 clears wet state with zero leak on re-enable after 2-sample dry drain");
+               "Distortion level=0 clears wet state with zero leak on re-enable after 4-sample dry drain");
 
-        // Non-zero sine level=0 toggle click-free test: continuous 2-sample dry alignment and no dropout
+        // Non-zero sine level=0 toggle click-free test: continuous 4-sample dry alignment and no dropout
         // across both instant (snapped) and smoothed level=64 -> 0 -> 64 transitions.
         for (const bool snapped : { true, false })
         {
@@ -1349,7 +1366,7 @@ void multiFxTypes()
 
                 const double s = kAmp * std::sin (w * i);
                 const Stereo y = cToggle.processMix ({ s, s });
-                const double delayedDry = (i >= 2) ? (kAmp * kGain * std::sin (w * (i - 2))) : 0.0;
+                const double delayedDry = (i >= 4) ? (kAmp * kGain * std::sin (w * (i - 4))) : 0.0;
 
                 if (i >= settledZeroStart && i < toggleUp)
                     maxZeroLvlErr = std::max (maxZeroLvlErr, std::abs (y.l - delayedDry));
@@ -1368,14 +1385,14 @@ void multiFxTypes()
             check (! dropoutDetected,
                    "Distortion level=0 toggle has zero dropout on non-zero sine");
             check (maxZeroLvlErr < 1.0e-5,
-                   "Distortion level=0 tracks 2-sample delayed sine accurately");
+                   "Distortion level=0 tracks 4-sample delayed sine accurately");
             check (maxDeltaOnToggleDown < std::max (0.015, maxSineStep * 2.5)
                    && maxDeltaOnToggleUp < std::max (0.015, maxSineStep * 2.5),
-                   "Distortion level=0 <-> >0 toggle is click-free without 2-sample jump or dropout");
+                   "Distortion level=0 <-> >0 toggle is click-free without 4-sample jump or dropout");
         }
 
-        double maxDelayVsDry2 = 0.0;
-        double maxPhaseVsDry2Deg = 0.0;
+        double maxDelayVsDry4 = 0.0;
+        double maxPhaseVsDry4Deg = 0.0;
         double maxDelayVsWire = 0.0;
         double maxAbsMagVsWireDb = 0.0;
         double mag24_1kDb = 0.0;
@@ -1408,15 +1425,18 @@ void multiFxTypes()
             wireDc.Reset();
 
             const double wb = kTwoPi * static_cast<double> (bin) / static_cast<double> (kFftN);
-            std::complex<double> sumY (0.0), sumY24 (0.0), sumWire (0.0), sumRef2 (0.0);
-            double z1 = 0.0, z2 = 0.0, d1 = 0.0, d2 = 0.0;
+            std::complex<double> sumY (0.0), sumY24 (0.0), sumWire (0.0), sumRef4 (0.0);
+            double z1 = 0.0, z2 = 0.0, z3 = 0.0, z4 = 0.0;
+            double d1 = 0.0, d2 = 0.0, d3 = 0.0, d4 = 0.0;
             for (int i = 0; i < kFftN + kSettle; ++i)
             {
                 const double d = 1.0e-3 * std::sin (wb * i);
                 const Stereo y = cAlign.processMix ({ d, d });
                 const Stereo y24 = cAlign24.processMix ({ d, d });
 
-                const double dry2 = d2;
+                const double dry4 = d4;
+                d4 = d3;
+                d3 = d2;
                 d2 = d1;
                 d1 = d;
                 const protocodus::dsp::math::Double2 x = protocodus::dsp::math::Double2::Splat (d * 12.0);
@@ -1425,13 +1445,15 @@ void multiFxTypes()
                 const double wIn = shaped[0] * drive48;
                 const double asym = wIn >= 0.0 ? wIn * 1.12 : wIn * 0.88;
                 const double satVal = protocodus::dsp::math::TanhEstrin (asym + bias48) - biasOff48;
-                const double satDelayed = z2;
+                const double satDelayed = z4;
+                z4 = z3;
+                z3 = z2;
                 z2 = z1;
                 z1 = satVal;
                 const protocodus::dsp::math::Double2 lpOut = wireLp.Process (protocodus::dsp::math::Double2::Splat (satDelayed * makeup48));
                 const protocodus::dsp::math::Double2 dcLow = wireDc.Process (lpOut);
                 const double wetWire = (lpOut[0] - dcLow[0]) / 12.0;
-                const double yWire = (dry2 + mix48 * (wetWire - dry2)) * (116.0 / 128.0);
+                const double yWire = (dry4 + mix48 * (wetWire - dry4)) * (116.0 / 128.0);
 
                 if (i >= kSettle)
                 {
@@ -1439,30 +1461,30 @@ void multiFxTypes()
                     sumY += y.l * ej;
                     sumY24 += y24.l * ej;
                     sumWire += yWire * ej;
-                    sumRef2 += (1.0e-3 * std::sin (wb * (i - 2))) * ej;
+                    sumRef4 += (1.0e-3 * std::sin (wb * (i - 4))) * ej;
                 }
             }
-            const double phaseVsDry2Deg = std::abs (std::arg (sumY / sumRef2)) * (180.0 / kPi);
-            const double delayVsDry2 = -std::arg (sumY / sumRef2) / wb;
+            const double phaseVsDry4Deg = std::abs (std::arg (sumY / sumRef4)) * (180.0 / kPi);
+            const double delayVsDry4 = -std::arg (sumY / sumRef4) / wb;
             const double delayVsWire = -std::arg (sumY / sumWire) / wb;
             const double magVsWireDb = 20.0 * std::log10 (std::abs (sumY) / std::abs (sumWire));
-            maxPhaseVsDry2Deg = std::max (maxPhaseVsDry2Deg, phaseVsDry2Deg);
-            maxDelayVsDry2 = std::max (maxDelayVsDry2, std::abs (delayVsDry2));
+            maxPhaseVsDry4Deg = std::max (maxPhaseVsDry4Deg, phaseVsDry4Deg);
+            maxDelayVsDry4 = std::max (maxDelayVsDry4, std::abs (delayVsDry4));
             maxDelayVsWire = std::max (maxDelayVsWire, std::abs (delayVsWire));
             maxAbsMagVsWireDb = std::max (maxAbsMagVsWireDb, std::abs (magVsWireDb));
 
-            const double mag24Db = 20.0 * std::log10 (std::abs (sumY24) / std::abs (sumRef2));
-            const double delay24 = -std::arg (sumY24 / sumRef2) / wb;
+            const double mag24Db = 20.0 * std::log10 (std::abs (sumY24) / std::abs (sumRef4));
+            const double delay24 = -std::arg (sumY24 / sumRef4) / wb;
             maxDelay24 = std::max (maxDelay24, std::abs (delay24));
             if (bin == 46)
                 mag24_1kDb = mag24Db;
             else if (bin == 929)
                 mag24_20kDb = mag24Db;
         }
-        check (maxPhaseVsDry2Deg < 22.0 && maxDelayVsDry2 < 0.9 && maxDelay24 < 0.35,
-               "Distortion wet/dry phase delay aligns tightly with 2-sample dry across 1..20 kHz");
-        check (maxDelayVsWire < 0.025 && maxAbsMagVsWireDb < 1.5 && (mag24_1kDb - mag24_20kDb) < 2.8,
-               "Distortion 2-sample dry delay eliminates high-frequency dry/wet comb notch at 20 kHz");
+        check (maxPhaseVsDry4Deg < 22.0 && maxDelayVsDry4 < 0.9 && maxDelay24 < 0.35,
+               "Distortion wet/dry phase delay aligns tightly with 4-sample dry across 1..20 kHz");
+        check (maxDelayVsWire < 0.025 && maxAbsMagVsWireDb < 0.5 && (mag24_1kDb - mag24_20kDb) < 2.2,
+               "Distortion LinearPhaseFir5 + 4-sample dry delay yields flat HF response without 20 kHz comb notch");
 
         // NaN / +/-Inf / +36 dBFS spike & flush recovery for PolyAdaaShaper and Chorus Distortion.
         protocodus::dsp::waveshapers::PolyAdaaShaper shaper;
@@ -1499,6 +1521,55 @@ void multiFxTypes()
         shaper.Reset();
         check (maxPolyAdaaPhaseErr < 1.0e-3,
                "PolyAdaaShaper Bartlett linear-phase delay matches exact 2.0 samples across 1..20 kHz");
+
+        protocodus::dsp::waveshapers::PolyAdaaShaper fir5Shaper;
+        fir5Shaper.Configure ({
+            protocodus::dsp::waveshapers::PolyAdaaOrder::Cubic4,
+            protocodus::dsp::waveshapers::PolyAdaaQuadrature::Gauss6,
+            true,
+            true,
+            protocodus::dsp::waveshapers::PolyAdaaDroopMode::LinearPhaseFir5
+        });
+        fir5Shaper.Reset();
+        check (fir5Shaper.LatencySamples() == 4 && fir5Shaper.GroupDelaySamples() == 4.0,
+               "PolyAdaaShaper LinearPhaseFir5 reports exact 4-sample latency");
+
+        double maxFir5PhaseErr = 0.0;
+        double fir5Mag20kDb = 0.0;
+        double rawMag20kDb = 0.0;
+        for (const int bin : { 46, 186, 372, 558, 744, 929 })
+        {
+            shaper.Reset();
+            fir5Shaper.Reset();
+            const double wb = kTwoPi * static_cast<double> (bin) / static_cast<double> (kFftN);
+            std::complex<double> sumRaw (0.0), sumFir5 (0.0), sumRef2 (0.0), sumRef4 (0.0);
+            for (int i = 0; i < kFftN + kSettle; ++i)
+            {
+                const double d = 1.0e-3 * std::sin (wb * i);
+                const double yRaw = shaper.Process (d, [] (double s) noexcept { return protocodus::dsp::math::TanhEstrin (s); });
+                const double yFir5 = fir5Shaper.Process (d, [] (double s) noexcept { return protocodus::dsp::math::TanhEstrin (s); });
+                if (i >= kSettle)
+                {
+                    const std::complex<double> ej = std::polar (1.0, -wb * i);
+                    sumRaw += yRaw * ej;
+                    sumFir5 += yFir5 * ej;
+                    sumRef2 += (1.0e-3 * std::sin (wb * (i - 2))) * ej;
+                    sumRef4 += (1.0e-3 * std::sin (wb * (i - 4))) * ej;
+                }
+            }
+            const double errSamples = std::abs (-std::arg (sumFir5 / sumRef4) / wb);
+            maxFir5PhaseErr = std::max (maxFir5PhaseErr, errSamples);
+            if (bin == 929)
+            {
+                rawMag20kDb = 20.0 * std::log10 (std::abs (sumRaw) / std::abs (sumRef2));
+                fir5Mag20kDb = 20.0 * std::log10 (std::abs (sumFir5) / std::abs (sumRef4));
+            }
+        }
+        shaper.Reset();
+        check (maxFir5PhaseErr < 1.0e-3,
+               "PolyAdaaShaper LinearPhaseFir5 matches exact 4.0-sample linear phase across 1..20 kHz");
+        check (std::abs (fir5Mag20kDb) < 0.2 && std::abs (fir5Mag20kDb) < std::abs (rawMag20kDb),
+               "PolyAdaaShaper LinearPhaseFir5 reduces 20 kHz HF droop vs uncompensated Bartlett");
         auto tanhPairFn = [] (protocodus::dsp::math::Double2 s) noexcept
         {
             return protocodus::dsp::math::TanhEstrin (s);

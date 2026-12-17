@@ -566,7 +566,8 @@ public:
             protocodus::dsp::waveshapers::PolyAdaaOrder::Cubic4,
             protocodus::dsp::waveshapers::PolyAdaaQuadrature::Gauss6,
             true,
-            false
+            true,
+            protocodus::dsp::waveshapers::PolyAdaaDroopMode::LinearPhaseFir5
         };
         distAdaa_.Configure (distCfg);
         distAdaa_.Reset();
@@ -897,25 +898,27 @@ private:
     void resetDistortionState() noexcept
     {
         resetDistortionWetState();
-        distDryPrev1_ = {};
-        distDryPrev2_ = {};
+        distDryDelay_.fill ({});
     }
 
     TRANCERA_FORCE_INLINE StereoQ23 processDistortionStereo (StereoQ23 dry) noexcept
     {
-        // Keep the 2-sample dry delay continuous across level=0 <-> >0 transitions.
-        const StereoQ23 dry2 = distDryPrev2_;
-        distDryPrev2_ = distDryPrev1_;
-        distDryPrev1_ = dry;
+        // Keep the 4-sample dry delay continuous across level=0 <-> >0 transitions
+        // (matches PolyAdaaShaper Bartlett + LinearPhaseFir5 4-sample latency).
+        const StereoQ23 dry4 = distDryDelay_[3];
+        distDryDelay_[3] = distDryDelay_[2];
+        distDryDelay_[2] = distDryDelay_[1];
+        distDryDelay_[1] = distDryDelay_[0];
+        distDryDelay_[0] = dry;
         if (distLvl_ <= 0)
         {
             resetDistortionWetState();
-            return dry2;
+            return dry4;
         }
         const double curDryL = fromQ23 (dry.l);
         const double curDryR = fromQ23 (dry.r);
-        const double dryL = fromQ23 (dry2.l);
-        const double dryR = fromQ23 (dry2.r);
+        const double dryL = fromQ23 (dry4.l);
+        const double dryR = fromQ23 (dry4.r);
 
         const protocodus::dsp::math::Double2 x = protocodus::dsp::math::Double2::Of (
             curDryL * 12.0, curDryR * 12.0);
@@ -987,7 +990,7 @@ private:
     std::int64_t dcAcc_ { 0 };
     protocodus::dsp::filters::OnePoleSectionPair distHp_ {}, distLp_ {}, distDc_ {};
     protocodus::dsp::waveshapers::PolyAdaaShaper distAdaa_ {};
-    StereoQ23 distDryPrev1_ {}, distDryPrev2_ {};
+    std::array<StereoQ23, 4> distDryDelay_ {};
     bool lvlMoving_ { false }, fresh_ { true }, monoOutput_ { false };
 };
 static_assert (alignof (Chorus) <= 8, "Chorus alignment must stay <= 8");

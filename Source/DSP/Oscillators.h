@@ -27,13 +27,13 @@ inline double bipolarPhase (std::uint32_t phase) noexcept
 
 inline double triangle (double p) noexcept
 {
-    return 1.0 - 4.0 * fastAbs (p - 0.5);
+    return 1.0 - 4.0 * protocodus::dsp::math::Abs (p - 0.5);
 }
 
 // Polynomial edge window attenuating discontinuity aliasing near phase wraps.
 inline double aaWindow (double dist, double inc, double mult) noexcept
 {
-    const double a = sat (-mult * fastAbs (inc));
+    const double a = sat (-mult * protocodus::dsp::math::Abs (inc));
     const double b = sat (3.0 * a);
     const double c = sat (2.5 * b + 0.09375);
     const double slope = sat (1.0 + 0.3125 * a + 0.6875 * b);
@@ -48,7 +48,7 @@ inline double hfComp (double inc) noexcept
 // OSC 1 Saw: cubic shape warp with anti-aliased edge window and HF lift.
 inline double shapedSawHardware (double p, double inc, double s) noexcept
 {
-    const double win = aaWindow (1.0 - fastAbs (p), inc, 4.0);
+    const double win = aaWindow (1.0 - protocodus::dsp::math::Abs (p), inc, 4.0);
     const double poly = sat ((1.5 - 4.0 * s) * p + (4.0 * s - 1.0) * p * p * p);
     return sat (sat (poly * win) * hfComp (inc)) * (23.0 / 32.0);
 }
@@ -67,7 +67,7 @@ inline double shapedTriangleHardware (double p, double s) noexcept
 {
     const double u = 0.5 * p + 0.5;
     const double w = (1.0 - s) * u + s * u * u * u;
-    const double t = 2.0 * fastAbs (2.0 * w - 1.0) - 1.0;
+    const double t = 2.0 * protocodus::dsp::math::Abs (2.0 * w - 1.0) - 1.0;
     const double y = sat (t + 4.0 * s * (t * t * t - t));
     return y * (1.0 - 0.5 * s) * (39.0 / 128.0);
 }
@@ -75,8 +75,8 @@ inline double shapedTriangleHardware (double p, double s) noexcept
 // Three-stage anti-aliased variable pulse shaper with DC removal.
 inline double pulseHardware (double p, double inc, double pw) noexcept
 {
-    const double tri = 1.0 - 2.0 * fastAbs (p);
-    const double aInc = fastAbs (inc);
+    const double tri = 1.0 - 2.0 * protocodus::dsp::math::Abs (p);
+    const double aInc = protocodus::dsp::math::Abs (inc);
     const double dc = sat (2.0 * aInc);
     const double dcOff = pw * sat (1.0 - dc * dc);
     const double raw = sat (tri + dcOff);
@@ -96,44 +96,44 @@ inline double pulseHardware (double p, double inc, double pw) noexcept
 // OSC 1 Triangle Mod: wrapped high-gain triangle with anti-aliased fold window.
 inline double triangleModHardware (double p, double inc, double off) noexcept
 {
-    const double tri = 1.0 - 2.0 * fastAbs (p);
+    const double tri = 1.0 - 2.0 * protocodus::dsp::math::Abs (p);
     const double wrapped = wrap2 (tri * (1.125 + off));
-    const double win = aaWindow (1.0 - fastAbs (wrapped), inc, 8.0);
+    const double win = aaWindow (1.0 - protocodus::dsp::math::Abs (wrapped), inc, 8.0);
     return wrapped * win * (20.0 / 128.0);
 }
 
 inline double osc2SawHardware (double p, double inc) noexcept
 {
-    const double win = aaWindow (1.0 - fastAbs (p), inc, 4.0);
+    const double win = aaWindow (1.0 - protocodus::dsp::math::Abs (p), inc, 4.0);
     return sat (sat (0.5 * p * win) * hfComp (inc));
 }
 
 inline double osc2TriangleHardware (double p) noexcept
 {
-    return 0.625 * (fastAbs (p) - 0.5);
+    return 0.625 * (protocodus::dsp::math::Abs (p) - 0.5);
 }
 
 inline double syncSawHardware (double p1, double inc1, double inc2, double ratio) noexcept
 {
-    const double win1 = aaWindow (1.0 - fastAbs (p1), inc1, 4.0);
+    const double win1 = aaWindow (1.0 - protocodus::dsp::math::Abs (p1), inc1, 4.0);
     const double p2 = wrap2 (ratio * (p1 + 1.0) - 1.0);
-    const double win2 = aaWindow (1.0 - fastAbs (p2), inc2, 4.0);
+    const double win2 = aaWindow (1.0 - protocodus::dsp::math::Abs (p2), inc2, 4.0);
     return sat (sat (0.5 * p2 * win2) * hfComp (inc2) * win1);
 }
 
 inline double syncTriangleHardware (double p1, double inc1, double ratio) noexcept
 {
-    const double win1 = aaWindow (1.0 - fastAbs (p1), inc1, 4.0);
+    const double win1 = aaWindow (1.0 - protocodus::dsp::math::Abs (p1), inc1, 4.0);
     const double p2a = wrap2 (ratio * (p1 + 1.0) - 1.0);
     const double p2b = wrap2 (-ratio * (1.0 - p1) - 1.0);
-    const double tA = fastAbs (p2a) - 0.5;
-    const double tB = fastAbs (p2b) - 0.5;
+    const double tA = protocodus::dsp::math::Abs (p2a) - 0.5;
+    const double tB = protocodus::dsp::math::Abs (p2b) - 0.5;
     return 0.625 * sat ((tA - tB) * win1 + tB);
 }
 
 inline double syncPulseHardware (double p1, double inc1, double inc2, double ratio, double pw) noexcept
 {
-    const double win1 = aaWindow (1.0 - fastAbs (p1), inc1, 4.0);
+    const double win1 = aaWindow (1.0 - protocodus::dsp::math::Abs (p1), inc1, 4.0);
     const double p2 = wrap2 (ratio * (p1 + 1.0) - 1.0);
     return pulseHardware (p2, inc2, pw) * win1;
 }
@@ -326,7 +326,7 @@ public:
     void configure (double hz, double detune, double mix) noexcept
     {
         hz_ = std::max (hz, 1.0);
-        centreStepTarget_ = static_cast<std::int32_t> (fastFloor (std::clamp (hz_ / kEngineRate, 0.0, 0.499) * 16777216.0));
+        centreStepTarget_ = static_cast<std::int32_t> (protocodus::dsp::math::Floor (std::clamp (hz_ / kEngineRate, 0.0, 0.499) * 16777216.0));
         detuneTarget_ = toQ23 (mapping::superDetuneReg (detune));
         mixTarget_ = toQ23 (mapping::superMixSide (mix));
         const double inc = std::clamp (2.0 * hz_ / kEngineRate, 1.0e-5, 0.99);

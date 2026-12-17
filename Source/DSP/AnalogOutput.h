@@ -366,7 +366,7 @@ private:
                     z2 = mulSubScalar (c.skB3 * xs, c.skA2, y);
                     if constexpr (HasRail)
                     {
-                        if (fastAbs (y[0]) <= c.knee && fastAbs (y[1]) <= c.knee)
+                        if (protocodus::dsp::math::Abs (y[0]) <= c.knee && protocodus::dsp::math::Abs (y[1]) <= c.knee)
                         {
                             sub[k] = y;
                         }
@@ -511,7 +511,7 @@ private:
 
     static double swing (double u, double rail) noexcept
     {
-        const double knee = 0.75 * rail, a = fastAbs (u);
+        const double knee = 0.75 * rail, a = protocodus::dsp::math::Abs (u);
         if (a <= knee)
             return u;
         const double span = rail - knee;

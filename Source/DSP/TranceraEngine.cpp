@@ -66,8 +66,8 @@ double effectiveModWheel (const Patch& p, double modWheel, double aftertouch) no
 Stereo unisonStereoHalfGains (double spreadNorm, double voicePan) noexcept
 {
     const double x = spreadNorm * voicePan;
-    return { 0.5 * fastSqrt (std::max (0.0, 1.0 - x)),
-             0.5 * fastSqrt (std::max (0.0, 1.0 + x)) };
+    return { 0.5 * protocodus::dsp::math::Sqrt (std::max (0.0, 1.0 - x)),
+             0.5 * protocodus::dsp::math::Sqrt (std::max (0.0, 1.0 + x)) };
 }
 
 template <class Emit>
@@ -148,10 +148,11 @@ EnvLfoFlags envLfoFlags (const Patch& p, bool lfoEdge, double modWheel) noexcept
 void Engine::prepare (double hostRate, std::uint32_t seed, bool dualCapable)
 {
     seed_ = seed;
-    hostRate_ = hostRate;
+    const double safeRate = protocodus::dsp::math::IsFinite (hostRate) ? std::clamp (hostRate, 8000.0, 384000.0) : 44100.0;
+    hostRate_ = safeRate;
     dualCapable_ = dualCapable;
-    resampler_.prepare (hostRate);
-    volAlpha_ = protocodus::dsp::control::BatchGlide::CoefficientForSamples (0.005 * std::max (hostRate, 8000.0));
+    resampler_.prepare (safeRate);
+    volAlpha_ = protocodus::dsp::control::BatchGlide::CoefficientForSamples (0.005 * safeRate);
     output_.prepare (OutputNode::Rack);
     partOutput_[0].prepare (OutputNode::Rack);
     partOutput_[1].prepare (OutputNode::Rack);
@@ -161,8 +162,8 @@ void Engine::prepare (double hostRate, std::uint32_t seed, bool dualCapable)
     if (dualCapable)
     {
         parts_[1].delay.prepare();
-        partResampler_[0].prepare (hostRate);
-        partResampler_[1].prepare (hostRate);
+        partResampler_[0].prepare (safeRate);
+        partResampler_[1].prepare (safeRate);
     }
     setPatch (Part::Upper, parts_[0].patch);
     setPatch (Part::Lower, parts_[1].patch);
@@ -355,12 +356,18 @@ void Engine::setTransport (bool playing, double beatPos) noexcept
                 const int r = std::clamp (s.patch.lfo1.rate, 0, 127);
                 const int divIdx = (r * static_cast<int> (mapping::lfo1SyncBeats.size())) / 128;
                 const double lfoBeats = mapping::lfo1SyncBeats[static_cast<std::size_t> (divIdx)];
-                const double b = std::max (0.0, beatPos);
-                double cyclePos = (b - lfoBeats * fastFloor (b / lfoBeats)) / lfoBeats;
+                const double b = (protocodus::dsp::math::IsFinite (beatPos) && beatPos > 0.0) ? beatPos : 0.0;
+                const double cycles = b / lfoBeats;
+                double cyclePos = protocodus::dsp::math::IsFinite (cycles)
+                    ? (b - lfoBeats * protocodus::dsp::math::Floor (cycles)) / lfoBeats
+                    : 0.0;
+                if (! protocodus::dsp::math::IsFinite (cyclePos))
+                    cyclePos = 0.0;
                 if (cyclePos < 0.0)
                     cyclePos += 1.0;
                 if (cyclePos >= 1.0)
                     cyclePos -= 1.0;
+                cyclePos = std::clamp (cyclePos, 0.0, 0.999999999);
                 s.lfo1Phase32 = static_cast<std::uint32_t> (cyclePos * 4294967296.0);
                 evaluateLfo1 (s, false, false, s.lfo1Phase32);
                 updatePartPan (s);
@@ -371,14 +378,18 @@ void Engine::setTransport (bool playing, double beatPos) noexcept
 
 void Engine::setContinuousMod (const ContinuousMod& mod) noexcept
 {
-    contModTarget_.cutoff = std::clamp (mod.cutoff, -1.0, 1.0);
-    contModTarget_.resonance = std::clamp (mod.resonance, -1.0, 1.0);
-    contModTarget_.osc1Ctrl1 = std::clamp (mod.osc1Ctrl1, -1.0, 1.0);
-    contModTarget_.osc1Ctrl2 = std::clamp (mod.osc1Ctrl2, -1.0, 1.0);
-    contModTarget_.xmod = std::clamp (mod.xmod, -1.0, 1.0);
-    contModTarget_.balance = std::clamp (mod.balance, -1.0, 1.0);
-    contModTarget_.lfo1Rate = std::clamp (mod.lfo1Rate, -1.0, 1.0);
-    contModTarget_.level = std::clamp (mod.level, 0.0, 1.0);
+    auto clampMod = [] (double v, double lo, double hi, double fallback) noexcept
+    {
+        return protocodus::dsp::math::IsFinite (v) ? std::clamp (v, lo, hi) : fallback;
+    };
+    contModTarget_.cutoff = clampMod (mod.cutoff, -1.0, 1.0, 0.0);
+    contModTarget_.resonance = clampMod (mod.resonance, -1.0, 1.0, 0.0);
+    contModTarget_.osc1Ctrl1 = clampMod (mod.osc1Ctrl1, -1.0, 1.0, 0.0);
+    contModTarget_.osc1Ctrl2 = clampMod (mod.osc1Ctrl2, -1.0, 1.0, 0.0);
+    contModTarget_.xmod = clampMod (mod.xmod, -1.0, 1.0, 0.0);
+    contModTarget_.balance = clampMod (mod.balance, -1.0, 1.0, 0.0);
+    contModTarget_.lfo1Rate = clampMod (mod.lfo1Rate, -1.0, 1.0, 0.0);
+    contModTarget_.level = clampMod (mod.level, 0.0, 1.0, 1.0);
     contModTarget_.levelActive = mod.levelActive;
 
     const bool anyTarget = contModTarget_.cutoff != 0.0 || contModTarget_.resonance != 0.0
@@ -945,7 +956,7 @@ void Engine::sustain (bool down) noexcept
 
 void Engine::setTempo (double bpm) noexcept
 {
-    const double clamped = std::clamp (bpm, 20.0, 300.0);
+    const double clamped = protocodus::dsp::math::IsFinite (bpm) ? std::clamp (bpm, 20.0, 300.0) : 120.0;
     tempo_ = clamped;
     arp_.setTempo (tempo_);
     for (PartState& s : parts_)
@@ -964,7 +975,7 @@ void Engine::setTempo (double bpm) noexcept
 
 void Engine::setTune (double cents) noexcept
 {
-    const double t = std::clamp (cents, -100.0, 100.0) / 100.0;
+    const double t = protocodus::dsp::math::IsFinite (cents) ? std::clamp (cents, -100.0, 100.0) / 100.0 : 0.0;
     if (t == tune_)
         return;
     tune_ = t;
@@ -973,7 +984,7 @@ void Engine::setTune (double cents) noexcept
 
 void Engine::pitchBend (double value) noexcept
 {
-    const double b = std::clamp (value, -1.0, 1.0);
+    const double b = protocodus::dsp::math::IsFinite (value) ? std::clamp (value, -1.0, 1.0) : 0.0;
     if (b == bend_)
         return;
     bend_ = b;
@@ -982,7 +993,7 @@ void Engine::pitchBend (double value) noexcept
 
 void Engine::modWheel (double value) noexcept
 {
-    const double m = std::clamp (value, 0.0, 1.0);
+    const double m = protocodus::dsp::math::IsFinite (value) ? std::clamp (value, 0.0, 1.0) : 0.0;
     if (m == mod_)
         return;
     mod_ = m;
@@ -991,7 +1002,7 @@ void Engine::modWheel (double value) noexcept
 
 void Engine::aftertouch (double value) noexcept
 {
-    const double a = std::clamp (value, 0.0, 1.0);
+    const double a = protocodus::dsp::math::IsFinite (value) ? std::clamp (value, 0.0, 1.0) : 0.0;
     if (a == aftertouch_)
         return;
     aftertouch_ = a;
@@ -1195,9 +1206,9 @@ void Engine::controlVoice (Voice& v, int part, bool advanceTick, bool cvFast) no
         ampBase *= std::max (0.0, 1.0 + mapping::ampLfoDepth (p.ampLfo) * lfo);
     ampBase *= std::max (0.0, 1.0 + effMod * mapping::ampLfoDepth (p.lfo2.amp) * s.lfo2);
     if (monoUnison (p))
-        ampBase *= 1.0 / fastSqrt (static_cast<double> (span (part).count));
+        ampBase *= 1.0 / protocodus::dsp::math::Sqrt (static_cast<double> (span (part).count));
     else if (polyUnison (p))
-        ampBase *= 1.0 / fastSqrt (2.0);
+        ampBase *= 1.0 / protocodus::dsp::math::Sqrt (2.0);
     v.ampBaseQ22 = toQ23 (ampBase * 0.5);
     const Q23 target23 = static_cast<Q23> ((static_cast<std::int64_t> (v.ampBaseQ22) * v.ampEnv.valueQ14()) >> 13);
     v.ampTargetQ23 = std::min (kQ23Max, target23);
@@ -1272,7 +1283,7 @@ void Engine::stepContinuousMod (int ticks) noexcept
     auto stepField = [alpha, &stillMoving] (double& cur, double target) noexcept
     {
         const double diff = target - cur;
-        if (fastAbs (diff) < 1.0e-5)
+        if (protocodus::dsp::math::Abs (diff) < 1.0e-5)
         {
             cur = target;
             return;
@@ -1728,7 +1739,7 @@ void Engine::renderChunk (Stereo* out, int n, Stereo* partAOut, Stereo* partBOut
         const double silenceCeiling = output_.dacEnabled() ? 1.0e-8 : 2.5e-5;
         int sCount = silentTicks_;
         for (int j = 0; j < n; ++j)
-            sCount = (fastAbs (out[j].l) <= silenceCeiling && fastAbs (out[j].r) <= silenceCeiling) ? (sCount + 1) : 0;
+            sCount = (protocodus::dsp::math::Abs (out[j].l) <= silenceCeiling && protocodus::dsp::math::Abs (out[j].r) <= silenceCeiling) ? (sCount + 1) : 0;
         silentTicks_ = sCount;
     }
 }
@@ -1847,6 +1858,8 @@ void Engine::render (float* left, float* right, int frames,
                      float* partALeft, float* partARight,
                      float* partBLeft, float* partBRight) noexcept
 {
+    if (frames <= 0 || left == nullptr || right == nullptr)
+        return;
     const bool needA = dualCapable_ && partALeft != nullptr && partARight != nullptr;
     const bool needB = dualCapable_ && partBLeft != nullptr && partBRight != nullptr;
     if (needA && ! partOutConnected_[0])

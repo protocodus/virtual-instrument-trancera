@@ -31,6 +31,28 @@ Eight curated factory presets (one per category) rendered through the real `CTra
 
 Browse [all 160 factory preset demos (MP3)](https://github.com/protocodus/reason-rack-extensions/blob/main/Examples/Trancera/Docs/audio/presets/README.md) in `protocodus/reason-rack-extensions`.
 
+## Version history
+
+| Version | Change |
+| --- | --- |
+| 1.0.0 | First release. Adopts `ProtocodusDSP` v0.33.0 (`0bc836a`); every demo renders bit-identical to 0.9.12. Engine tests keep their 1.8 MB engines on the heap, so `Tier1Features` no longer overflows an 8 MB stack. |
+| 0.9.12 | Adopted `ProtocodusDSP` v0.26.0 (`2fcb6b8`): replaced the custom xorshift32 `Random` class in `Source/DSP/Core.h` with `protocodus::dsp::math::Random` (SplitMix64 PRNG and `Bipolar()`), updating `SuperSaw`, `NoiseOsc`, `Wave2::Noise`, and `LfoWave::SampleHold`. Migrating to SplitMix64 changes noise, S&H LFO, and supersaw phase sample-by-sample realizations relative to `0.9.11` while keeping statistical distribution, levels, and deterministic reset behavior unchanged (`32/32` unit CTests passing). |
+| 0.9.11 | Adopted `ProtocodusDSP` v0.25.0 (`8fb96c4`): replaced Distortion `logCosh` ADAA1 in `Effects.h` with `AdaaTable<1024>` + `Adaa1Pair`, and `Resampler.h` with fixed-storage `WindowedSincResampler<128, 512>` (preserving 24-bit Q23 JP-8000 paths). |
+| 0.9.10 | Adopted `ProtocodusDSP` v0.24.0 (`de0a955`): replaced local `Oversampling.h`, `Double2`/`Int32x4`/`Float4` SIMD structs, `<complex>`, and all `<cmath>`/`std::` libm/rounding calls in `Source/DSP/` with `LinearPhaseDownsampler8x`, `Simd.h`, `Complex.h`, `Builtins.h`, and `FastMath.h` (null-tested across all 15 demos: 12 bit-identical, 3 within 1 LSB / −198.6 dBFS). |
+| 0.9.6 | Exposed live modulation output getters on `Engine` (`lfo1Output()`, `lfo2Output()`, `filterEnvOutput()`, `ampEnvOutput()`) powering rear-panel CV outputs and an expanded 12-input / 4-output Rack CV modulation matrix. |
+| 0.9.5 | Added JP-8080 OSC 2 `Noise` (`Wave2::Noise`, native `0x21 = 3` in SysEx without fallback warnings), 15-division host tempo-synced `LFO 1 Sync` and `LFO 1 Retrig` (`72` controls, `70` automatable), plus dynamic OSC 1 control labels and machined Cobalt Studio chassis polish on the Rack panel. |
+| 0.9.4 | Added JP-8080 Multi-FX `Distortion` (`ChorusType::Distortion`, index `12`, 13-step `chorus_type`) with asymmetric overdrive/pre-HPF/post-LPF/DC blocker, click-free 256-sample crossfades, and native JP-8080 `.syx`/`.mid` ↔ `.repatch` round-trip (`0x3D = 12`). |
+| 0.9.3 | Renamed `DAC Colour` to `DAC` with full analog+DAC digital bypass when Off (latency-matched at 37 samples @ 88.2 kHz with clickless 40-tick warmup & 256-sample crossfades), and added canonical JP-8000 / JP-8080 DT1 SysEx codec (`Source/DSP/TranceraSysEx.{h,cpp}`), `TranceraSysEx` CLI, and single-file offline HTML converter (`Tools/sysex-converter/index.html`) for `.syx`/`.mid` ↔ `.repatch` exchange. 30/30 Release & ASan/UBSan test suites passing. |
+| 0.9.2 | Tier 1 upgrades: exposed `filter_velocity` (`-64..63`), added MIDI Channel Aftertouch (`aftertouch_cutoff`, `aftertouch_lfo2`), split Unison into JP-8080 Poly Unison (2 paired voices/note) vs Mono 8-voice Unison with live equal-power `unison_spread` (`0..100%`), added host tempo-synced `delay_sync` (`Free`, `1/32..1/2` with 262,144-sample buffer & dynamic idle threshold), updated A/B (18/20 within ≤ 2 dB, 19/20 within ≤ 2.2 dB), 70 controls, 28/28 Release & ASan/UBSan test suites passing. |
+| 0.9.1d / 69c39be | Q23 fixed-point synthesis/filter/effects paths (`0a8801f`), 4-voice SIMD + rational polyphase resampler + idle gating (`8e310e6`), glitch-free sample-rate smoothing & 256-sample crossfades across all automatable controls (`09c3364`), Unison + live detune and tempo-synced Arpeggiator (`69c39be`), plus solved Triangle SHAPE wavefolder and all 12 Multi-FX Chorus algorithms. |
+| 0.9.1 | `AnalogColor`'s DAC truncation treats a word under one DAC step as zero, so a release tail ends in exact silence instead of a -1 step held through the coupling caps for about 20 s. |
+| 0.9.0 | Against fresh JE-8086 captures, 19 of 20 factory patches as played within 3 dB per region (was 8): JP-8080 velocity matrix on firmware curve, LEGATO polyphonic fix, noise -6.5 dB, switchable `AnalogColor` R-2R DAC + op-amp rail. |
+| 0.8.0 | Renamed from Hypra to Trancera (owner, 2026-11-23): `trancera` namespace, `Source/DSP/Trancera*`, `TranceraDSP`. |
+| 0.7.1 | Compile-time triangle-mod sine table (zero runtime static initialisers for Rack phdsp64). |
+| 0.7.0 | Added `Source/DSP/TranceraControls.h` flat control table and `setTune`. |
+| 0.6.0–0.6.2 | Measured Q23 Tone Control shelves, delay timing/LPF/DC blocker, Freeze combs, square-law amp sustain & FX levels, Key Follow after `OSC SHIFT`, X-Mod modulation depth. |
+| 0.1.0–0.5.0 | Initial proof of concept through full JE-8086 black-box & hardware Super Saw / filter / oscillator / envelope / LFO fitting. |
+
 ---
 
 ## How it works
@@ -54,28 +76,6 @@ The signal path is `OSC 1 + OSC 2 (sync, ring, X-mod) -> filter -> amp -> tone c
 - Direct real-hardware recordings only verify the supersaw at Detune 0 / Mix 0, the saw at its round end, 12 dB low-pass on `A33 JP-303`, tone EQ tilt, feedback howl tuning, and `P14 Feedback Lead` ([measurements](Docs/research/hardware-ab-2026-11-22.md)). Most fine behaviour is fitted/verified against JE-8086 rather than a physical unit (`AnalogColor` DNL `0.75 LSB` and `1.35×` rail are datasheet estimates).
 - Remaining minor black-box deltas vs JE-8086: `Sine Lead` `<300 Hz` (`+3.8 dB` on 100 Hz-aligned pure tone), `Juno Bass Vel` `<300 Hz` (`-2.2 dB`), noise headroom at maximum resonance (`CTRL 2 = 127`), `-24 dB` SVF at resonance 127, and 100 Hz tick phase latency (~11 ms vs ~3 ms) on ultra-fast attacks.
 - **Features not yet implemented / exposed:** `VelocityMatrix` UI on the Rack front panel, MIDI Control Assign matrix, Arp Beat Patterns, RPS / Motion Control, External Audio In / Vocoder, 10-voice option, and native VST3/AU/CLAP targets.
-
-## Version history
-
-| Version | Change |
-| --- | --- |
-| 1.0.0 | First release. Adopts `ProtocodusDSP` v0.33.0 (`0bc836a`); every demo renders bit-identical to 0.9.12. Engine tests keep their 1.8 MB engines on the heap, so `Tier1Features` no longer overflows an 8 MB stack. |
-| 0.9.12 | Adopted `ProtocodusDSP` v0.26.0 (`2fcb6b8`): replaced the custom xorshift32 `Random` class in `Source/DSP/Core.h` with `protocodus::dsp::math::Random` (SplitMix64 PRNG and `Bipolar()`), updating `SuperSaw`, `NoiseOsc`, `Wave2::Noise`, and `LfoWave::SampleHold`. Migrating to SplitMix64 changes noise, S&H LFO, and supersaw phase sample-by-sample realizations relative to `0.9.11` while keeping statistical distribution, levels, and deterministic reset behavior unchanged (`32/32` unit CTests passing). |
-| 0.9.11 | Adopted `ProtocodusDSP` v0.25.0 (`8fb96c4`): replaced Distortion `logCosh` ADAA1 in `Effects.h` with `AdaaTable<1024>` + `Adaa1Pair`, and `Resampler.h` with fixed-storage `WindowedSincResampler<128, 512>` (preserving 24-bit Q23 JP-8000 paths). |
-| 0.9.10 | Adopted `ProtocodusDSP` v0.24.0 (`de0a955`): replaced local `Oversampling.h`, `Double2`/`Int32x4`/`Float4` SIMD structs, `<complex>`, and all `<cmath>`/`std::` libm/rounding calls in `Source/DSP/` with `LinearPhaseDownsampler8x`, `Simd.h`, `Complex.h`, `Builtins.h`, and `FastMath.h` (null-tested across all 15 demos: 12 bit-identical, 3 within 1 LSB / −198.6 dBFS). |
-| 0.9.6 | Exposed live modulation output getters on `Engine` (`lfo1Output()`, `lfo2Output()`, `filterEnvOutput()`, `ampEnvOutput()`) powering rear-panel CV outputs and an expanded 12-input / 4-output Rack CV modulation matrix. |
-| 0.9.5 | Added JP-8080 OSC 2 `Noise` (`Wave2::Noise`, native `0x21 = 3` in SysEx without fallback warnings), 15-division host tempo-synced `LFO 1 Sync` and `LFO 1 Retrig` (`72` controls, `70` automatable), plus dynamic OSC 1 control labels and machined Cobalt Studio chassis polish on the Rack panel. |
-| 0.9.4 | Added JP-8080 Multi-FX `Distortion` (`ChorusType::Distortion`, index `12`, 13-step `chorus_type`) with asymmetric overdrive/pre-HPF/post-LPF/DC blocker, click-free 256-sample crossfades, and native JP-8080 `.syx`/`.mid` ↔ `.repatch` round-trip (`0x3D = 12`). |
-| 0.9.3 | Renamed `DAC Colour` to `DAC` with full analog+DAC digital bypass when Off (latency-matched at 37 samples @ 88.2 kHz with clickless 40-tick warmup & 256-sample crossfades), and added canonical JP-8000 / JP-8080 DT1 SysEx codec (`Source/DSP/TranceraSysEx.{h,cpp}`), `TranceraSysEx` CLI, and single-file offline HTML converter (`Tools/sysex-converter/index.html`) for `.syx`/`.mid` ↔ `.repatch` exchange. 30/30 Release & ASan/UBSan test suites passing. |
-| 0.9.2 | Tier 1 upgrades: exposed `filter_velocity` (`-64..63`), added MIDI Channel Aftertouch (`aftertouch_cutoff`, `aftertouch_lfo2`), split Unison into JP-8080 Poly Unison (2 paired voices/note) vs Mono 8-voice Unison with live equal-power `unison_spread` (`0..100%`), added host tempo-synced `delay_sync` (`Free`, `1/32..1/2` with 262,144-sample buffer & dynamic idle threshold), updated A/B (18/20 within ≤ 2 dB, 19/20 within ≤ 2.2 dB), 70 controls, 28/28 Release & ASan/UBSan test suites passing. |
-| 0.9.1d / 69c39be | Q23 fixed-point synthesis/filter/effects paths (`0a8801f`), 4-voice SIMD + rational polyphase resampler + idle gating (`8e310e6`), glitch-free sample-rate smoothing & 256-sample crossfades across all automatable controls (`09c3364`), Unison + live detune and tempo-synced Arpeggiator (`69c39be`), plus solved Triangle SHAPE wavefolder and all 12 Multi-FX Chorus algorithms. |
-| 0.9.1 | `AnalogColor`'s DAC truncation treats a word under one DAC step as zero, so a release tail ends in exact silence instead of a -1 step held through the coupling caps for about 20 s. |
-| 0.9.0 | Against fresh JE-8086 captures, 19 of 20 factory patches as played within 3 dB per region (was 8): JP-8080 velocity matrix on firmware curve, LEGATO polyphonic fix, noise -6.5 dB, switchable `AnalogColor` R-2R DAC + op-amp rail. |
-| 0.8.0 | Renamed from Hypra to Trancera (owner, 2026-11-23): `trancera` namespace, `Source/DSP/Trancera*`, `TranceraDSP`. |
-| 0.7.1 | Compile-time triangle-mod sine table (zero runtime static initialisers for Rack phdsp64). |
-| 0.7.0 | Added `Source/DSP/TranceraControls.h` flat control table and `setTune`. |
-| 0.6.0–0.6.2 | Measured Q23 Tone Control shelves, delay timing/LPF/DC blocker, Freeze combs, square-law amp sustain & FX levels, Key Follow after `OSC SHIFT`, X-Mod modulation depth. |
-| 0.1.0–0.5.0 | Initial proof of concept through full JE-8086 black-box & hardware Super Saw / filter / oscillator / envelope / LFO fitting. |
 
 ## Build
 

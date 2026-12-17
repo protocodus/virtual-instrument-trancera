@@ -61,7 +61,7 @@ public:
     [[nodiscard]] bool dacEnabled() const noexcept { return output_.dacEnabled(); }
     void setAnalogColor (bool on) noexcept { setDacEnabled (on); }
     void setMonoOutput (bool mono) noexcept;
-    void setVolume (double gain) noexcept { volume_ = std::clamp (gain, 0.0, 2.0); }
+    void setVolume (double gain) noexcept { volume_ = protocodus::dsp::math::IsFinite (gain) ? std::clamp (gain, 0.0, 2.0) : 1.0; }
     // A host's master tuning, in cents, on every note (held ones too).
     void setTune (double cents) noexcept;
     void setTransport (bool playing, double beatPos) noexcept;
