@@ -571,6 +571,8 @@ public:
         };
         distAdaa_.Configure (distCfg);
         distAdaa_.Reset();
+        const int lat = distAdaa_.LatencySamples();
+        distDryLatency_ = (lat >= 0 && lat < static_cast<int> (distDryDelay_.size())) ? lat : 4;
     }
 
     void setMonoOutput (bool mono) noexcept { monoOutput_ = mono; }
@@ -899,17 +901,16 @@ private:
     {
         resetDistortionWetState();
         distDryDelay_.fill ({});
+        distDryWrite_ = 0;
     }
 
     TRANCERA_FORCE_INLINE StereoQ23 processDistortionStereo (StereoQ23 dry) noexcept
     {
-        // Keep the 4-sample dry delay continuous across level=0 <-> >0 transitions
-        // (matches PolyAdaaShaper Bartlett + LinearPhaseFir5 4-sample latency).
-        const StereoQ23 dry4 = distDryDelay_[3];
-        distDryDelay_[3] = distDryDelay_[2];
-        distDryDelay_[2] = distDryDelay_[1];
-        distDryDelay_[1] = distDryDelay_[0];
-        distDryDelay_[0] = dry;
+        // Keep the dry delay aligned to PolyAdaaShaper::LatencySamples() across
+        // level=0 <-> >0 transitions.
+        distDryDelay_[static_cast<std::size_t> (distDryWrite_ & 7)] = dry;
+        const StereoQ23 dry4 = distDryDelay_[static_cast<std::size_t> ((distDryWrite_ - distDryLatency_) & 7)];
+        distDryWrite_ = (distDryWrite_ + 1) & 7;
         if (distLvl_ <= 0)
         {
             resetDistortionWetState();
@@ -990,7 +991,8 @@ private:
     std::int64_t dcAcc_ { 0 };
     protocodus::dsp::filters::OnePoleSectionPair distHp_ {}, distLp_ {}, distDc_ {};
     protocodus::dsp::waveshapers::PolyAdaaShaper distAdaa_ {};
-    std::array<StereoQ23, 4> distDryDelay_ {};
+    std::array<StereoQ23, 8> distDryDelay_ {};
+    int distDryWrite_ { 0 }, distDryLatency_ { 4 };
     bool lvlMoving_ { false }, fresh_ { true }, monoOutput_ { false };
 };
 static_assert (alignof (Chorus) <= 8, "Chorus alignment must stay <= 8");

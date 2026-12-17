@@ -4,7 +4,7 @@ if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin" AND NOT DEFINED CMAKE_OSX_DEPLOYMENT
     set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum supported macOS version")
 endif()
 
-project(Trancera VERSION 1.0.0 LANGUAGES CXX)
+project(Trancera VERSION 1.0.1 LANGUAGES CXX)
 
 # Source/DSP is C++17 and JUCE-free: the Rack Extension compiles it directly.
 set(CMAKE_CXX_STANDARD 17)
@@ -122,9 +122,13 @@ if(BUILD_TESTING)
     endif()
     find_program(TRANCERA_CLANGXX NAMES clang++ HINTS ${TRANCERA_CLANG_HINTS})
     if(TRANCERA_CLANGXX)
+        set(TRANCERA_STL_MISMATCH "")
+        if(WIN32)
+            set(TRANCERA_STL_MISMATCH -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH)
+        endif()
         add_test(NAME Trancera.NoLoadTimeGlobals
             COMMAND ${TRANCERA_CLANGXX} -std=c++17 -fsyntax-only -fno-builtin
-                    -Wall -Wextra -Werror -Wglobal-constructors
+                    -Wall -Wextra -Werror -Wglobal-constructors -Wexit-time-destructors ${TRANCERA_STL_MISMATCH}
                     -I${CMAKE_CURRENT_SOURCE_DIR}/Source/DSP
                     -I${CMAKE_CURRENT_SOURCE_DIR}/External/ProtocodusDSP/Source
                     ${CMAKE_CURRENT_SOURCE_DIR}/Source/DSP/TranceraEngine.cpp
