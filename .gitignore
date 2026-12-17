@@ -29,7 +29,7 @@ DerivedData/
 
 # Rendered WAVs stay local, except the preset demos the main build commits
 *.[wW][aA][vV]
-!/Docs/audio/[0-9][0-9]-*.wav
+!/Docs/audio/[0-9][0-9]*-*.wav
 
 # Proof-of-concept renders
 /deliverables/
