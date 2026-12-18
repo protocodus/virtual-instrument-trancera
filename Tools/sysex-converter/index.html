@@ -373,7 +373,8 @@ tr.details-row td { background: rgba(7, 11, 20, 0.72); padding: 10px 12px; }
     ['split_point', 'Split Point', 0, 127, 60, 0],
     ['part_detune', 'Part Detune', -50, 50, 0, 0],
     ['voice_assign', 'Voice Assign', 0, 4, 2, 5],
-    ['arp_dest', 'Arp Destination', 0, 2, 0, 3]
+    ['arp_dest', 'Arp Destination', 0, 2, 0, 3],
+    ['active_part', 'Active Part', 0, 1, 0, 2]
   ];
   const GLOBAL_IDS = new Set([
     'bend_range', 'arp', 'arp_mode', 'arp_range', 'arp_rate',
@@ -789,7 +790,7 @@ tr.details-row td { background: rgba(7, 11, 20, 0.72); padding: 10px 12px; }
       perf.split_point = ov.splitPoint;
       perf.part_detune = ov.partDetune;
       perf.voice_assign = ov.voiceAssign;
-      perf.arp_dest = ov.arpDest;
+      perf.arp_dest = ov.arpDest === 0 ? 0 : (ov.arpDest === 1 ? 2 : 1);
       let pName = 'Init Perf';
       if (ov.hasName) {
         let s = '';
@@ -1088,7 +1089,7 @@ tr.details-row td { background: rgba(7, 11, 20, 0.72); padding: 10px 12px; }
     common[0x12] = 0;
     common[0x13] = clamp(perf.part_detune + 50, 0, 100);
     common[0x14] = 0;
-    common[0x15] = clamp(perf.arp_dest, 0, 2);
+    common[0x15] = perf.arp_dest === 0 ? 0 : (perf.arp_dest === 1 ? 2 : 1);
     common[0x16] = clamp(perf.voice_assign, 0, 4);
     common[0x17] = perf.upper.arp ? 1 : 0;
     common[0x18] = clamp(perf.upper.arp_mode, 0, 4);

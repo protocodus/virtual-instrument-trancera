@@ -232,7 +232,9 @@ void Engine::reset() noexcept
     contModActive_ = false;
     contModMoving_ = false;
     pendingMode_ = mode_;
+    pendingSinglePart_ = singlePart_;
     pendingVoiceAssign_ = voiceAssign_;
+    arpPlayingVel_ = 100;
     modeFadeState_ = ModeFadeState::Idle;
     modeFade_ = 128;
     wasIdle_ = false;
@@ -251,7 +253,7 @@ Engine::Span Engine::span (int part) const noexcept
         const int u = kUpperCounts[static_cast<std::size_t> (std::clamp (static_cast<int> (voiceAssign_), 0, 4))];
         return part == 0 ? Span { 0, u } : Span { u, maxVoices - u };
     }
-    return { 0, part == 0 ? maxVoices : 0 };
+    return { 0, part == static_cast<int> (singlePart_) ? maxVoices : 0 };
 }
 
 void Engine::setMode (KeyMode mode) noexcept
@@ -279,18 +281,93 @@ void Engine::setMode (KeyMode mode) noexcept
         }
         for (PartState& s : parts_)
             s.keyCount = 0;
-        applyUnisonVoiceParams (0);
-        if (mode_ != KeyMode::Single)
-            applyUnisonVoiceParams (1);
+        for (int part = firstPart(); part < endPart(); ++part)
+            applyUnisonVoiceParams (part);
         return;
     }
     silentTicks_ = 0;
     modeFadeState_ = ModeFadeState::FadeOut;
 }
 
+void Engine::setActivePart (Part part) noexcept
+{
+    if (part == Part::Lower)
+        parts_[1].delay.ensurePrepared();
+    if (part == pendingSinglePart_ && modeFadeState_ != ModeFadeState::Idle)
+        return;
+    if (part == singlePart_ && modeFadeState_ == ModeFadeState::Idle)
+        return;
+    pendingSinglePart_ = part;
+    if (mode_ != KeyMode::Single && pendingMode_ != KeyMode::Single)
+    {
+        singlePart_ = part;
+        return;
+    }
+    if (! everTriggered_ || (activeVoices() == 0 && ! arp_.active()))
+    {
+        singlePart_ = part;
+        if (modeFadeState_ == ModeFadeState::Idle)
+        {
+            if (everTriggered_)
+                silentTicks_ = 0;
+            for (Voice& v : voices_)
+            {
+                v.active = v.held = v.sustained = false;
+                v.ampEnv.reset();
+                v.filterEnv.reset();
+                v.pitchEnv.reset();
+            }
+            for (PartState& s : parts_)
+                s.keyCount = 0;
+            applyUnisonVoiceParams (static_cast<int> (singlePart_));
+        }
+        return;
+    }
+    silentTicks_ = 0;
+    modeFadeState_ = ModeFadeState::FadeOut;
+}
+
+int Engine::arpMaskForNote (int note) const noexcept
+{
+    if (mode_ == KeyMode::Single)
+        return 1 << static_cast<int> (singlePart_);
+    if (mode_ == KeyMode::Split && arpDest_ == ArpDestination::Both)
+        return (note >= splitPoint_) ? 1 : 2;
+    return arpDest_ == ArpDestination::Both ? 3
+         : (arpDest_ == ArpDestination::Upper ? 1 : 2);
+}
+
+void Engine::retargetPlayingArp (int oldMask) noexcept
+{
+    if (! arp_.active() || modeFadeState_ == ModeFadeState::FadeOut)
+        return;
+    const int note = arp_.playingNote();
+    if (note < 0)
+        return;
+    const int newMask = arpMaskForNote (note);
+    if (newMask == oldMask)
+        return;
+    const int removed = oldMask & ~newMask;
+    const int added = newMask & ~oldMask;
+    if (removed != 0)
+        voiceNoteOff (note, false, removed);
+    if (added != 0)
+    {
+        silentTicks_ = 0;
+        voiceNoteOn (note, arpPlayingVel_, added);
+    }
+}
+
 void Engine::setSplitPoint (int note) noexcept
 {
-    splitPoint_ = std::clamp (note, 0, 127);
+    const int clamped = std::clamp (note, 0, 127);
+    if (clamped == splitPoint_)
+        return;
+    const int notePlaying = arp_.playingNote();
+    const int oldMask = notePlaying >= 0 ? arpMaskForNote (notePlaying) : 0;
+    splitPoint_ = clamped;
+    if (notePlaying >= 0)
+        retargetPlayingArp (oldMask);
 }
 
 void Engine::setPartDetune (int cents) noexcept
@@ -310,7 +387,8 @@ void Engine::setVoiceAssign (VoiceAssign assign) noexcept
     if (assign == voiceAssign_ && modeFadeState_ == ModeFadeState::Idle)
         return;
     pendingVoiceAssign_ = assign;
-    if (mode_ == KeyMode::Single || ! everTriggered_ || (activeVoices() == 0 && ! arp_.active()))
+    if ((mode_ == KeyMode::Single && pendingMode_ == KeyMode::Single)
+        || ! everTriggered_ || (activeVoices() == 0 && ! arp_.active()))
     {
         voiceAssign_ = assign;
         if (mode_ != KeyMode::Single)
@@ -326,7 +404,13 @@ void Engine::setVoiceAssign (VoiceAssign assign) noexcept
 
 void Engine::setArpDestination (ArpDestination dest) noexcept
 {
+    if (dest == arpDest_)
+        return;
+    const int notePlaying = arp_.playingNote();
+    const int oldMask = notePlaying >= 0 ? arpMaskForNote (notePlaying) : 0;
     arpDest_ = dest;
+    if (notePlaying >= 0)
+        retargetPlayingArp (oldMask);
 }
 
 void Engine::setMonoOutput (bool mono) noexcept
@@ -348,7 +432,7 @@ void Engine::setTransport (bool playing, double beatPos) noexcept
     }
     if (playing && ! wasPlaying)
     {
-        for (int part = 0; part < partCount(); ++part)
+        for (int part = firstPart(); part < endPart(); ++part)
         {
             PartState& s = parts_[static_cast<std::size_t> (part)];
             if (s.patch.lfo1.sync && ! s.patch.lfo1.retrig)
@@ -410,7 +494,7 @@ void Engine::setContinuousMod (const ContinuousMod& mod) noexcept
         contModCur_ = contModTarget_;
         contModMoving_ = false;
         contModActive_ = anyTarget;
-        for (int part = 0; part < partCount(); ++part)
+        for (int part = firstPart(); part < endPart(); ++part)
         {
             PartState& s = parts_[static_cast<std::size_t> (part)];
             s.lfo1Step32 = contModActive_
@@ -614,11 +698,21 @@ void Engine::setPatch (Part which, const Patch& patch) noexcept
         }
         else if (! prevArpOn && patch.arp.on)
         {
-            PartState& upper = parts_[0];
             std::array<HeldNote, 128> savedKeys {};
-            const int savedCount = upper.keyCount;
-            for (int i = 0; i < savedCount; ++i)
-                savedKeys[static_cast<std::size_t> (i)] = upper.keys[static_cast<std::size_t> (i)];
+            int savedCount = 0;
+            for (int pIdx = firstPart(); pIdx < endPart(); ++pIdx)
+            {
+                const PartState& ps = parts_[static_cast<std::size_t> (pIdx)];
+                for (int i = 0; i < ps.keyCount; ++i)
+                {
+                    const HeldNote hn = ps.keys[static_cast<std::size_t> (i)];
+                    bool seen = false;
+                    for (int j = 0; j < savedCount; ++j)
+                        if (savedKeys[static_cast<std::size_t> (j)].note == hn.note) { seen = true; break; }
+                    if (! seen && savedCount < 128)
+                        savedKeys[static_cast<std::size_t> (savedCount++)] = hn;
+                }
+            }
             for (int i = 0; i < savedCount; ++i)
                 voiceNoteOff (savedKeys[static_cast<std::size_t> (i)].note, false);
             for (int i = 0; i < savedCount; ++i)
@@ -842,15 +936,17 @@ void Engine::startPart (int part, int note, int velocity) noexcept
 
 void Engine::voiceNoteOn (int note, int velocity, int partMask) noexcept
 {
-    for (int part = 0; part < partCount(); ++part)
+    for (int part = firstPart(); part < endPart(); ++part)
         if ((partMask & (1 << part)) != 0)
             startPart (part, note, velocity);
 }
 
-void Engine::voiceNoteOff (int note, bool obeySustain) noexcept
+void Engine::voiceNoteOff (int note, bool obeySustain, int partMask) noexcept
 {
-    for (int part = 0; part < partCount(); ++part)
+    for (int part = firstPart(); part < endPart(); ++part)
     {
+        if ((partMask & (1 << part)) == 0)
+            continue;
         PartState& s = parts_[static_cast<std::size_t> (part)];
         const bool wasTop = s.keyCount > 0 && s.keys[static_cast<std::size_t> (s.keyCount - 1)].note == note;
         int kept = 0;
@@ -899,7 +995,8 @@ void Engine::noteOn (int note, int velocity) noexcept
         arp_.noteOn (note, std::min (velocity, 127), sustain_);
         return;
     }
-    const int mask = (mode_ == KeyMode::Split) ? (note >= splitPoint_ ? 1 : 2) : 3;
+    const int mask = (mode_ == KeyMode::Split) ? (note >= splitPoint_ ? 1 : 2)
+                   : (mode_ == KeyMode::Single ? (1 << static_cast<int> (singlePart_)) : 3);
     voiceNoteOn (note, std::min (velocity, 127), mask);
 }
 
@@ -921,7 +1018,7 @@ void Engine::noteOff (int note) noexcept
 void Engine::allNotesOff() noexcept
 {
     arp_.clear();
-    for (int part = 0; part < partCount(); ++part)
+    for (int part = firstPart(); part < endPart(); ++part)
     {
         const Span range = span (part);
         for (int i = range.first; i < range.first + range.count; ++i)
@@ -945,7 +1042,7 @@ void Engine::sustain (bool down) noexcept
         return;
     }
     if (! down)
-        for (int part = 0; part < partCount(); ++part)
+        for (int part = firstPart(); part < endPart(); ++part)
         {
             const Span range = span (part);
             for (int i = range.first; i < range.first + range.count; ++i)
@@ -1011,7 +1108,7 @@ void Engine::aftertouch (double value) noexcept
 
 void Engine::refreshVoices (bool cvFast) noexcept
 {
-    for (int part = 0; part < partCount(); ++part)
+    for (int part = firstPart(); part < endPart(); ++part)
     {
         const Span range = span (part);
         for (int i = range.first; i < range.first + range.count; ++i)
@@ -1043,7 +1140,7 @@ const Engine::Voice* Engine::latestActiveVoice (int part) const noexcept
 
 double Engine::lfo1Output() const noexcept
 {
-    const PartState& s = parts_[0];
+    const PartState& s = parts_[static_cast<std::size_t> (firstPart())];
     if (s.patch.lfo1.wave == LfoWave::SampleHold)
         return std::clamp (s.lfo1, -1.0, 1.0);
     const double frac = static_cast<double> (std::max (0, kEnvelopeInterval + 1 - untilControl_))
@@ -1076,7 +1173,7 @@ double Engine::lfo1Output() const noexcept
 
 double Engine::lfo2Output() const noexcept
 {
-    const PartState& s = parts_[0];
+    const PartState& s = parts_[static_cast<std::size_t> (firstPart())];
     const double frac = static_cast<double> (std::max (0, kEnvelopeInterval + 1 - untilControl_))
                         / static_cast<double> (kEnvelopeInterval);
     const std::uint16_t interpPhase = static_cast<std::uint16_t> (
@@ -1089,13 +1186,13 @@ double Engine::lfo2Output() const noexcept
 
 double Engine::filterEnvOutput() const noexcept
 {
-    const Voice* v = latestActiveVoice (0);
+    const Voice* v = latestActiveVoice (firstPart());
     return v != nullptr ? std::clamp (v->filterEnv.value(), 0.0, 1.0) : 0.0;
 }
 
 double Engine::ampEnvOutput() const noexcept
 {
-    const Voice* v = latestActiveVoice (0);
+    const Voice* v = latestActiveVoice (firstPart());
     return v != nullptr ? std::clamp (v->ampEnv.value(), 0.0, 1.0) : 0.0;
 }
 
@@ -1137,7 +1234,7 @@ void Engine::controlVoice (Voice& v, int part, bool advanceTick, bool cvFast) no
     const double common = v.pitch + v.detune + 12.0 * std::clamp (p.oscShift, -2, 2) + transpose
                           + bend_ * (bend_ >= 0.0 ? p.bendUp : p.bendDown)
                           + effMod * mapping::pitchLfoSemitones (p.lfo2.pitch) * s.lfo2
-                          + (part == 1 ? partDetune_ / 100.0 : 0.0) + tune_;
+                          + (mode_ != KeyMode::Single && part == 1 ? partDetune_ / 100.0 : 0.0) + tune_;
     const double pitch1 = common + (p.destination == ModDestination::Osc1And2 ? semis : 0.0);
     const double pitch2 = common + mapping::osc2Semitones (p.osc2) + (toXmod ? 0.0 : semis);
 
@@ -1249,7 +1346,7 @@ void Engine::evaluateLfo1 (PartState& s, bool wrapped, bool halfToggle, std::uin
 
 void Engine::control() noexcept
 {
-    for (int part = 0; part < partCount(); ++part)
+    for (int part = firstPart(); part < endPart(); ++part)
     {
         PartState& s = parts_[static_cast<std::size_t> (part)];
         const std::uint32_t prevPhase = s.lfo1Phase32;
@@ -1306,7 +1403,7 @@ void Engine::stepContinuousMod (int ticks) noexcept
                         || contModCur_.xmod != 0.0 || contModCur_.balance != 0.0
                         || contModCur_.lfo1Rate != 0.0 || contModCur_.levelActive;
     contModActive_ = anyCur || stillMoving;
-    for (int part = 0; part < partCount(); ++part)
+    for (int part = firstPart(); part < endPart(); ++part)
     {
         PartState& s = parts_[static_cast<std::size_t> (part)];
         s.lfo1Step32 = contModActive_
@@ -1323,8 +1420,7 @@ void Engine::renderChunk (Stereo* out, int n, Stereo* partAOut, Stereo* partBOut
     std::int32_t partR[2][kChunkSize] {};
 
     bool anyActiveInChunk = false;
-    const int nParts = partCount();
-    for (int part = 0; part < nParts; ++part)
+    for (int part = firstPart(); part < endPart(); ++part)
     {
         PartState& s = parts_[static_cast<std::size_t> (part)];
         const Span range = span (part);
@@ -1673,9 +1769,10 @@ void Engine::renderChunk (Stereo* out, int n, Stereo* partAOut, Stereo* partBOut
     };
 
     StereoQ23 dacWords[kChunkSize];
-    if (nParts == 1)
+    if (mode_ == KeyMode::Single)
     {
-        encodeDacWords (partL[0], partR[0], dacWords);
+        const int sp = static_cast<int> (singlePart_);
+        encodeDacWords (partL[sp], partR[sp], dacWords);
     }
     else
     {
@@ -1748,12 +1845,11 @@ void Engine::renderTicks (Stereo* out, int count, Stereo* partAOut, Stereo* part
 {
     auto dispatchArp = [this] (const Arpeggiator::Event& ev) noexcept
     {
-        const int arpMask = mode_ == KeyMode::Single ? 1
-                          : arpDest_ == ArpDestination::Both ? 3
-                          : arpDest_ == ArpDestination::Upper ? 1 : 2;
+        if (ev.onNote >= 0)
+            arpPlayingVel_ = ev.onVel;
         if (ev.onNote >= 0 && ev.offNote >= 0 && ev.onNote != ev.offNote)
         {
-            voiceNoteOn (ev.onNote, ev.onVel, arpMask);
+            voiceNoteOn (ev.onNote, ev.onVel, arpMaskForNote (ev.onNote));
             voiceNoteOff (ev.offNote, false);
         }
         else
@@ -1761,7 +1857,7 @@ void Engine::renderTicks (Stereo* out, int count, Stereo* partAOut, Stereo* part
             if (ev.offNote >= 0)
                 voiceNoteOff (ev.offNote, false);
             if (ev.onNote >= 0)
-                voiceNoteOn (ev.onNote, ev.onVel, arpMask);
+                voiceNoteOn (ev.onNote, ev.onVel, arpMaskForNote (ev.onNote));
         }
     };
 
@@ -1791,6 +1887,7 @@ void Engine::renderTicks (Stereo* out, int count, Stereo* partAOut, Stereo* part
         if (modeFadeState_ == ModeFadeState::FadeOut && modeFade_ <= 0)
         {
             mode_ = pendingMode_;
+            singlePart_ = pendingSinglePart_;
             voiceAssign_ = pendingVoiceAssign_;
             for (Voice& v : voices_)
             {
@@ -1808,10 +1905,13 @@ void Engine::renderTicks (Stereo* out, int count, Stereo* partAOut, Stereo* part
                 s.keyCount = 0;
                 s.hasPlayed = false;
             }
-            applyUnisonVoiceParams (0);
-            if (mode_ != KeyMode::Single)
-                applyUnisonVoiceParams (1);
-            arp_.clear();
+            for (int part = firstPart(); part < endPart(); ++part)
+                applyUnisonVoiceParams (part);
+            if (arp_.active() && arp_.playingNote() >= 0)
+            {
+                const int note = arp_.playingNote();
+                voiceNoteOn (note, arpPlayingVel_, arpMaskForNote (note));
+            }
             modeFadeState_ = ModeFadeState::FadeIn;
         }
         if (contModMoving_)
@@ -1825,7 +1925,7 @@ void Engine::advanceIdleTicks (int ticks) noexcept
 {
     if (ticks <= 0)
         return;
-    for (int part = 0; part < partCount(); ++part)
+    for (int part = firstPart(); part < endPart(); ++part)
         parts_[static_cast<std::size_t> (part)].chorus.advanceIdlePhase (ticks);
 
     int rem = ticks;
@@ -1874,7 +1974,7 @@ void Engine::render (float* left, float* right, int frames,
         if (v.active) { anyActive = true; break; }
 
     int idleThreshold = kIdleTicksThreshold;
-    for (int part = 0; part < partCount(); ++part)
+    for (int part = firstPart(); part < endPart(); ++part)
         idleThreshold = std::max (idleThreshold, parts_[static_cast<std::size_t> (part)].delay.maxDelayTicks() + 8192 + 4096);
 
     if (! arp_.active() && modeFadeState_ == ModeFadeState::Idle

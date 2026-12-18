@@ -145,6 +145,7 @@ struct PerfOverlay
     bool hasName { false };
     int keyMode { 0 };
     int splitPoint { 60 };
+    int activePart { 0 };
     int partDetune { 0 };
     int arpDest { 0 };
     int voiceAssign { 2 };
@@ -773,10 +774,13 @@ std::vector<std::uint8_t> encodePerformance (const Performance& perf, std::strin
         common[i] = static_cast<std::uint8_t> (i < cleanName.size() ? static_cast<unsigned char> (cleanName[i]) : 0x20u);
     common[0x10] = static_cast<std::uint8_t> (clampByte (static_cast<int> (perf.keyMode), 0, 2));
     common[0x11] = static_cast<std::uint8_t> (clampByte (perf.splitPoint, 0, 127));
-    common[0x12] = 0; // Panel Select Upper
+    common[0x12] = static_cast<std::uint8_t> (perf.activePart == Part::Lower ? 1 : 0);
     common[0x13] = static_cast<std::uint8_t> (clampByte (perf.partDetune + 50, 0, 100));
     common[0x14] = 0; // Output Assign Mix Out
-    common[0x15] = static_cast<std::uint8_t> (clampByte (static_cast<int> (perf.arpDestination), 0, 2));
+    // JP-8000 wire byte 0x15: 0 = Both, 1 = Lower, 2 = Upper.
+    const int hwArpDest = perf.arpDestination == ArpDestination::Both ? 0
+                        : perf.arpDestination == ArpDestination::Lower ? 1 : 2;
+    common[0x15] = static_cast<std::uint8_t> (hwArpDest);
     common[0x16] = static_cast<std::uint8_t> (clampByte (static_cast<int> (perf.voiceAssign), 0, 4));
     common[0x17] = static_cast<std::uint8_t> (perf.upper.arp.on ? 1 : 0);
     common[0x18] = static_cast<std::uint8_t> (clampByte (static_cast<int> (perf.upper.arp.mode), 0, 4));
@@ -941,6 +945,7 @@ ParseResult parseStream (const std::uint8_t* data, std::size_t size, bool strict
                     {
                         case 0x10: ov.keyMode = clampByte (v, 0, 2); break;
                         case 0x11: ov.splitPoint = clampByte (v, 0, 127); break;
+                        case 0x12: ov.activePart = (v & 1) != 0 ? 1 : 0; break;
                         case 0x13: ov.partDetune = clampByte (static_cast<int> (v) - 50, -50, 50); break;
                         case 0x15: ov.arpDest = clampByte (v, 0, 2); break;
                         case 0x16: ov.voiceAssign = clampByte (v, 0, 4); break;
@@ -1066,7 +1071,10 @@ ParseResult parseStream (const std::uint8_t* data, std::size_t size, bool strict
         prec.performance.splitPoint = clampByte (ov.splitPoint, 0, 127);
         prec.performance.partDetune = clampByte (ov.partDetune, -50, 50);
         prec.performance.voiceAssign = static_cast<VoiceAssign> (clampByte (ov.voiceAssign, 0, 4));
-        prec.performance.arpDestination = static_cast<ArpDestination> (clampByte (ov.arpDest, 0, 2));
+        const int wireArp = clampByte (ov.arpDest, 0, 2);
+        prec.performance.arpDestination = wireArp == 0 ? ArpDestination::Both
+                                        : wireArp == 1 ? ArpDestination::Lower : ArpDestination::Upper;
+        prec.performance.activePart = ov.activePart != 0 ? Part::Lower : Part::Upper;
 
         const SlotKind upKind = perfKey < 0 ? SlotKind::TempUpper : SlotKind::PerfUpper;
         const SlotKind loKind = perfKey < 0 ? SlotKind::TempLower : SlotKind::PerfLower;

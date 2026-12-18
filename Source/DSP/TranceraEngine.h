@@ -13,8 +13,6 @@
 
 namespace trancera
 {
-enum class Part : std::uint8_t { Upper, Lower };
-
 struct ContinuousMod
 {
     double cutoff { 0.0 };    // normalized additive offset [-1..1] -> [-127..127]
@@ -39,6 +37,8 @@ public:
 
     void setPatch (Part part, const Patch& patch) noexcept;
     void setMode (KeyMode mode) noexcept;
+    void setActivePart (Part part) noexcept;
+    [[nodiscard]] Part activePart() const noexcept { return singlePart_; }
     void setSplitPoint (int note) noexcept;
     void setPartDetune (int cents) noexcept;
     void setVoiceAssign (VoiceAssign assign) noexcept;
@@ -143,12 +143,15 @@ private:
     [[nodiscard]] Span span (int part) const noexcept;
     [[nodiscard]] int partOfVoice (const Voice* v) const noexcept;
     [[nodiscard]] const Voice* latestActiveVoice (int part) const noexcept;
-    [[nodiscard]] int partCount() const noexcept { return mode_ == KeyMode::Single ? 1 : 2; }
+    [[nodiscard]] int firstPart() const noexcept { return mode_ == KeyMode::Single ? static_cast<int> (singlePart_) : 0; }
+    [[nodiscard]] int endPart() const noexcept { return mode_ == KeyMode::Single ? static_cast<int> (singlePart_) + 1 : 2; }
+    [[nodiscard]] int arpMaskForNote (int note) const noexcept;
+    void retargetPlayingArp (int oldMask) noexcept;
     void applyUnisonVoiceParams (int part) noexcept;
     void startPart (int part, int note, int velocity) noexcept;
     void startMono (int part, int note, int velocity, bool retrigger) noexcept;
     void voiceNoteOn (int note, int velocity, int partMask = 3) noexcept;
-    void voiceNoteOff (int note, bool obeySustain) noexcept;
+    void voiceNoteOff (int note, bool obeySustain, int partMask = 3) noexcept;
     void trigger (Voice& voice, int part, int note, int velocity, bool retrigger, bool mayGlide) noexcept;
     void release (Voice& voice, int part) noexcept;
     static void evaluateLfo1 (PartState& state, bool wrapped, bool halfToggle, std::uint32_t phase32) noexcept;
@@ -171,8 +174,10 @@ private:
     Arpeggiator arp_;
     Random random_;
     KeyMode mode_ { KeyMode::Single }, pendingMode_ { KeyMode::Single };
+    Part singlePart_ { Part::Upper }, pendingSinglePart_ { Part::Upper };
     VoiceAssign voiceAssign_ { VoiceAssign::Split4_4 }, pendingVoiceAssign_ { VoiceAssign::Split4_4 };
     ArpDestination arpDest_ { ArpDestination::Both };
+    int arpPlayingVel_ { 100 };
     ModeFadeState modeFadeState_ { ModeFadeState::Idle };
     int modeFade_ { 128 };
     std::uint32_t seed_ { 8000 };

@@ -259,6 +259,7 @@ public:
         engine_->setPartDetune (perf.partDetune);
         engine_->setVoiceAssign (perf.voiceAssign);
         engine_->setArpDestination (perf.arpDestination);
+        engine_->setActivePart (perf.activePart);
         engine_->setPatch (Part::Upper, perf.upper);
         engine_->setPatch (Part::Lower, perf.lower);
     }

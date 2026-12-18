@@ -42,7 +42,7 @@ enum Control : int
 
 enum PerfControl : int
 {
-    kKeyMode, kSplitPoint, kPartDetune, kVoiceAssign, kArpDestination,
+    kKeyMode, kSplitPoint, kPartDetune, kVoiceAssign, kArpDestination, kActivePart,
     kPerfControlCount
 };
 
@@ -131,6 +131,7 @@ inline constexpr std::array<ControlInfo, kPerfControlCount> kPerformanceControls
     { "part_detune", "Part Detune", -50, 50, 0, 0 },
     { "voice_assign", "Voice Assign", 0, 4, 2, 5 },
     { "arp_dest", "Arp Destination", 0, 2, 0, 3 },
+    { "active_part", "Active Part", 0, 1, 0, 2 },
 } };
 
 // True for controls stored per Part (Upper / Lower), false for global controls mirrored from Upper.

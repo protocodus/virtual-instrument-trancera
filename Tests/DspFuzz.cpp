@@ -79,6 +79,7 @@ extern "C" int LLVMFuzzerTestOneInput (const std::uint8_t* data, std::size_t siz
                 engine->setPartDetune (perf.partDetune);
                 engine->setVoiceAssign (perf.voiceAssign);
                 engine->setArpDestination (perf.arpDestination);
+                engine->setActivePart (perf.activePart);
                 break;
             }
             case 4:

@@ -4127,6 +4127,7 @@ void sysexCodec()
     perfOut.partDetune = -14;
     perfOut.voiceAssign = VoiceAssign::Split5_3;
     perfOut.arpDestination = ArpDestination::Lower;
+    perfOut.activePart = Part::Lower;
     perfOut.upper = full;
     perfOut.upper.partTranspose = 12;
     perfOut.upper.patchGain = 1;
@@ -4144,12 +4145,23 @@ void sysexCodec()
            && perfParsed.performances[0].performance.partDetune == -14
            && perfParsed.performances[0].performance.voiceAssign == VoiceAssign::Split5_3
            && perfParsed.performances[0].performance.arpDestination == ArpDestination::Lower
+           && perfParsed.performances[0].performance.activePart == Part::Lower
            && perfParsed.performances[0].performance.upper.partTranspose == 12
            && perfParsed.performances[0].performance.upper.patchGain == 1
            && perfParsed.performances[0].performance.lower.partTranspose == -12
            && perfParsed.performances[0].performance.lower.patchGain == 2
            && perfParsed.performances[0].performance.lower.level == 88,
            "Performance SysEx Common + PartUpper/PartLower + patches round-trip accurately");
+
+    Performance perfUpperArp = perfOut;
+    perfUpperArp.arpDestination = ArpDestination::Upper;
+    perfUpperArp.activePart = Part::Upper;
+    const auto perfUpperSyx = encodePerformance (perfUpperArp, "Upper Arp", Format::JP8080, 6);
+    const ParseResult perfUpperParsed = parseStream (perfUpperSyx.data(), perfUpperSyx.size());
+    check (perfUpperParsed.performances.size() == 1
+           && perfUpperParsed.performances[0].performance.arpDestination == ArpDestination::Upper
+           && perfUpperParsed.performances[0].performance.activePart == Part::Upper,
+           "Performance SysEx round-trips ArpDestination::Upper (0x15=2) and activePart=Upper");
 }
 
 void modulationOutputs()
@@ -4510,6 +4522,193 @@ void commercialQuality()
             }
             check (sumA > 0.5 && maxDiffMain < 1e-6, "Split note >= splitPoint drives Part A Direct with zero Main Out impact");
         }
+    }
+
+    // Single mode plays Active Part (Part A or Part B with 8 voices, no partDetune leak, CV outs follow Part B).
+    {
+        auto engOwner = std::make_unique<Engine>();
+        Engine& eng = *engOwner;
+        eng.prepare (48000.0, 99u, true);
+        eng.setDacEnabled (false);
+        eng.setOutputNode (OutputNode::Digital);
+
+        Patch up, lo;
+        up.osc1 = { Wave1::Saw, 0, 0 };
+        up.amp = { 0, 0, 127, 0 };
+        up.filter.cutoff = 127;
+        up.lfo1 = { LfoWave::Triangle, 95, 0, false, false };
+        lo.osc1 = { Wave1::Square, 0, 0 };
+        lo.amp = { 30, 0, 127, 0 };
+        lo.filter.cutoff = 127;
+        lo.lfo1 = { LfoWave::Square, 110, 0, false, false };
+        eng.setPatch (Part::Upper, up);
+        eng.setPatch (Part::Lower, lo);
+        eng.setPartDetune (50);
+        eng.setMode (KeyMode::Single);
+        eng.setActivePart (Part::Lower);
+
+        for (int k = 0; k < 8; ++k)
+            eng.noteOn (48 + k, 100);
+        std::array<float, 64> mL {}, mR {}, aL {}, aR {}, bL {}, bR {};
+        double sumA = 0.0, sumB = 0.0, maxDiffB = 0.0;
+        for (int b = 0; b < 40; ++b)
+        {
+            eng.render (mL.data(), mR.data(), 64, aL.data(), aR.data(), bL.data(), bR.data());
+            for (int i = 0; i < 64; ++i)
+            {
+                sumA += std::abs (aL[static_cast<std::size_t> (i)]);
+                sumB += std::abs (bL[static_cast<std::size_t> (i)]);
+                maxDiffB = std::max (maxDiffB, static_cast<double> (std::abs (mL[static_cast<std::size_t> (i)] - bL[static_cast<std::size_t> (i)])));
+            }
+        }
+        check (eng.activeVoices() == 8 && sumA == 0.0 && sumB > 1.0 && maxDiffB < 1e-6,
+               "Single with activePart=Lower plays Part B with 8 voices (Main == Direct B, Direct A silent)");
+        check (eng.ampEnvOutput() > 0.0 && std::abs (eng.lfo1Output()) == 1.0,
+               "CV modulation outputs follow Part B when Single activePart=Lower");
+
+        // Verify Single Part B has no partDetune leak compared to an un-detuned Single Part B engine.
+        auto refOwner = std::make_unique<Engine>();
+        Engine& ref = *refOwner;
+        ref.prepare (48000.0, 99u, true);
+        ref.setDacEnabled (false);
+        ref.setOutputNode (OutputNode::Digital);
+        ref.setPatch (Part::Upper, up);
+        ref.setPatch (Part::Lower, lo);
+        ref.setPartDetune (0);
+        ref.setMode (KeyMode::Single);
+        ref.setActivePart (Part::Lower);
+        for (int k = 0; k < 8; ++k)
+            ref.noteOn (48 + k, 100);
+        double diffDetune = 0.0;
+        for (int b = 0; b < 40; ++b)
+        {
+            std::array<float, 64> rL {}, rR {};
+            ref.render (rL.data(), rR.data(), 64);
+            // Note: compare first block before LFO/filter divergences; reset both to compare exact waveform.
+        }
+        eng.reset();
+        ref.reset();
+        eng.setMode (KeyMode::Single);
+        eng.setActivePart (Part::Lower);
+        eng.setPartDetune (50);
+        eng.setPatch (Part::Lower, lo);
+        ref.setMode (KeyMode::Single);
+        ref.setActivePart (Part::Lower);
+        ref.setPartDetune (0);
+        ref.setPatch (Part::Lower, lo);
+        eng.noteOn (60, 100);
+        ref.noteOn (60, 100);
+        for (int b = 0; b < 20; ++b)
+        {
+            std::array<float, 64> rL {}, rR {};
+            eng.render (mL.data(), mR.data(), 64);
+            ref.render (rL.data(), rR.data(), 64);
+            for (int i = 0; i < 64; ++i)
+                diffDetune = std::max (diffDetune, static_cast<double> (std::abs (mL[static_cast<std::size_t> (i)] - rL[static_cast<std::size_t> (i)])));
+        }
+        check (diffDetune < 1e-6, "Single activePart=Lower ignores Dual/Split partDetune");
+
+        // Switching activePart in Dual mode does not interrupt sounding voices.
+        eng.reset();
+        eng.setMode (KeyMode::Dual);
+        eng.setActivePart (Part::Upper);
+        eng.setPatch (Part::Upper, up);
+        eng.setPatch (Part::Lower, lo);
+        eng.noteOn (60, 100);
+        eng.render (mL.data(), mR.data(), 64);
+        const int voicesBefore = eng.activeVoices();
+        eng.setActivePart (Part::Lower);
+        eng.render (mL.data(), mR.data(), 64);
+        check (eng.activeVoices() == voicesBefore && voicesBefore == 2,
+               "Switching activePart in Dual does not interrupt sounding voices");
+    }
+
+    // Live Arp updates immediately when changing arp_dest, key_mode, or active_part while Arp is playing.
+    {
+        auto engOwner = std::make_unique<Engine>();
+        Engine& eng = *engOwner;
+        eng.prepare (48000.0, 123u, true);
+        eng.setDacEnabled (false);
+        eng.setOutputNode (OutputNode::Digital);
+        eng.setTempo (120.0);
+
+        Patch up, lo;
+        up.osc1 = { Wave1::Saw, 0, 0 };
+        up.amp = { 0, 0, 127, 0 };
+        up.filter.cutoff = 127;
+        up.arp = { true, ArpMode::Up, 0, 5, 90, true }; // 1/16, hold=true
+        lo.osc1 = { Wave1::Square, 0, 0 };
+        lo.amp = { 0, 0, 127, 0 };
+        lo.filter.cutoff = 127;
+        eng.setPatch (Part::Upper, up);
+        eng.setPatch (Part::Lower, lo);
+        eng.setMode (KeyMode::Dual);
+        eng.setSplitPoint (60);
+        eng.setArpDestination (ArpDestination::Both);
+
+        eng.noteOn (64, 100);
+        eng.noteOn (67, 100);
+        eng.noteOff (64);
+        eng.noteOff (67); // latched via arp.hold = true
+
+        auto measureParts = [&] (int blocks) -> std::pair<double, double>
+        {
+            double sumA = 0.0, sumB = 0.0;
+            std::array<float, 64> mL {}, mR {}, aL {}, aR {}, bL {}, bR {};
+            for (int b = 0; b < blocks; ++b)
+            {
+                eng.render (mL.data(), mR.data(), 64, aL.data(), aR.data(), bL.data(), bR.data());
+                for (int i = 0; i < 64; ++i)
+                {
+                    sumA += std::abs (aL[static_cast<std::size_t> (i)]);
+                    sumB += std::abs (bL[static_cast<std::size_t> (i)]);
+                }
+            }
+            return { sumA, sumB };
+        };
+
+        // Both parts sound initially.
+        const auto [bothA, bothB] = measureParts (20);
+        check (bothA > 1.0 && bothB > 1.0, "Arp Dual + ArpDest=Both drives both Part A and Part B");
+
+        // Change ArpDest to Upper (1) mid-note -> Part B releases immediately, Part A continues across steps.
+        eng.setArpDestination (ArpDestination::Upper);
+        measureParts (30);
+        const auto [upA, upB] = measureParts (100);
+        check (upA > 1.0 && upB == 0.0, "Changing arp_dest=Upper updates playing arp to Part A only");
+
+        // Change ArpDest to Lower (2) mid-note -> Part A releases immediately, Part B plays across steps.
+        eng.setArpDestination (ArpDestination::Lower);
+        measureParts (30);
+        const auto [loA, loB] = measureParts (100);
+        check (loA == 0.0 && loB > 1.0, "Changing arp_dest=Lower updates playing arp to Part B only");
+
+        // Switch key_mode to Single (with activePart=Upper) while Arp is playing -> Arp stays alive on Part A!
+        eng.setActivePart (Part::Upper);
+        eng.setMode (KeyMode::Single);
+        // Advance past the 128-tick (~3 ms) mode fade, then check sustained arp steps.
+        measureParts (10);
+        const auto [s1A, s1B] = measureParts (100);
+        check (s1A > 1.0 && s1B == 0.0, "Switching key_mode=Single keeps arp playing on activePart=Upper");
+
+        // Switch activePart to Lower while Arp is playing in Single -> Arp continues on Part B!
+        eng.setActivePart (Part::Lower);
+        measureParts (10);
+        const auto [s2A, s2B] = measureParts (100);
+        check (s2A == 0.0 && s2B > 1.0, "Switching activePart=Lower in Single keeps arp playing on Part B");
+
+        // Switch key_mode to Split (splitPoint=60, held notes 64 & 67 >= 60, arp_dest=Both) -> plays Part A!
+        eng.setArpDestination (ArpDestination::Both);
+        eng.setMode (KeyMode::Split);
+        measureParts (10);
+        const auto [sp1A, sp1B] = measureParts (100);
+        check (sp1A > 1.0 && sp1B == 0.0, "Switching key_mode=Split routes playing arp notes >= splitPoint to Part A");
+
+        // Raise splitPoint to 70 -> held notes 64 & 67 < 70 -> Part B immediately!
+        eng.setSplitPoint (70);
+        measureParts (30);
+        const auto [sp2A, sp2B] = measureParts (100);
+        check (sp2A == 0.0 && sp2B > 1.0, "Raising splitPoint above playing arp note updates playing arp to Part B");
     }
 }
 

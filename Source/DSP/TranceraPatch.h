@@ -6,8 +6,9 @@
 
 namespace trancera
 {
+enum class Part : std::uint8_t { Upper, Lower };
 enum class KeyMode : std::uint8_t { Single, Dual, Split };
-enum class ArpDestination : std::uint8_t { Both, Lower, Upper };
+enum class ArpDestination : std::uint8_t { Both, Upper, Lower };
 enum class VoiceAssign : std::uint8_t { Split2_6, Split3_5, Split4_4, Split5_3, Split6_2 };
 enum class Wave1 : std::uint8_t { SuperSaw, TriangleMod, Noise, FeedbackOsc, Square, Saw, Triangle };
 enum class Wave2 : std::uint8_t { Square, Saw, Triangle, Noise };
@@ -147,6 +148,7 @@ struct Performance
     int partDetune { 0 }; // -50..50 cents applied to Lower
     VoiceAssign voiceAssign { VoiceAssign::Split4_4 };
     ArpDestination arpDestination { ArpDestination::Both };
+    Part activePart { Part::Upper };
 };
 
 // The patch as one voice plays it: the velocity matrix's offsets added at the

@@ -154,6 +154,7 @@ void applyPerformanceControl (Performance& perf, int control, int value) noexcep
         case kPartDetune: perf.partDetune = v; break;
         case kVoiceAssign: perf.voiceAssign = static_cast<VoiceAssign> (v); break;
         case kArpDestination: perf.arpDestination = static_cast<ArpDestination> (v); break;
+        case kActivePart: perf.activePart = static_cast<Part> (v); break;
         default: break;
     }
 }
@@ -167,6 +168,7 @@ int performanceControlValue (const Performance& perf, int control) noexcept
         case kPartDetune: return perf.partDetune;
         case kVoiceAssign: return static_cast<int> (perf.voiceAssign);
         case kArpDestination: return static_cast<int> (perf.arpDestination);
+        case kActivePart: return static_cast<int> (perf.activePart);
         default: return 0;
     }
 }
